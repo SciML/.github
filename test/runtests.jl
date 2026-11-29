@@ -8,6 +8,22 @@ include(SCRIPT)
 const DEVELOP_SCRIPT = joinpath(@__DIR__, "..", "scripts", "develop_sources.jl")
 include(DEVELOP_SCRIPT)
 
+@testset "Windows workflow steps select Bash" begin
+    workflows = joinpath(@__DIR__, "..", ".github", "workflows")
+    for (file, name) in (
+            ("documentation.yml", "Build and Deploy Documentation"),
+            ("downgrade.yml", "Compute effective downgrade skip list"),
+        )
+        @testset "$file" begin
+            workflow = read(joinpath(workflows, file), String)
+            step_pattern = Regex("^      - name: \"$name\"\\r?\\n.*?(?=^ {0,7}\\S|\\z)", "ms")
+            steps = collect(eachmatch(step_pattern, workflow))
+            @test length(steps) == 1
+            @test any(step -> occursin(r"^        shell: bash[ \t]*\r?$"m, step.match), steps)
+        end
+    end
+end
+
 # Build a fixture monorepo `lib/` tree in a temp dir.
 #   A  (base, no internal deps)
 #   B  deps A

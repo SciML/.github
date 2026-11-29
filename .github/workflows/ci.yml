@@ -60,16 +60,19 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            group: ProbeDefault
             group-env-name: GROUP
           - os: windows-latest
+            group: ProbeDefault
             group-env-name: GROUP
           - os: windows-latest
+            group: ProbeCustom
             group-env-name: SCIML_WORKFLOW_TEST_GROUP
     uses: ./.github/workflows/tests.yml
     with:
       julia-version: "1"
       os: ${{ matrix.os }}
-      group: Core
+      group: ${{ matrix.group }}
       group-env-name: ${{ matrix.group-env-name }}
       project: test/fixtures/WorkflowGroupProbe
       num-threads: "1"

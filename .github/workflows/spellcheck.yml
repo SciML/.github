@@ -7,9 +7,13 @@ jobs:
   typos-check:
     name: "Spell Check with Typos"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: "Checkout Actions Repository"
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: "Set up Python"
         uses: actions/setup-python@v6
@@ -21,6 +25,7 @@ jobs:
         shell: bash
         run: |
           python3 -I - <<'PY'
+          from html import escape
           import json
           import os
           from pathlib import Path
@@ -28,6 +33,7 @@ jobs:
           import subprocess
           import sys
           import tempfile
+          from urllib.parse import urldefrag
           import urllib.request
           import venv
 
@@ -36,7 +42,7 @@ jobs:
           def latest_release(files, major):
               stable = re.compile(rf"{major}\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
               prerelease = re.compile(rf"{major}\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+(?:\.dev[0-9]+)?|\.dev[0-9]+)")
-              candidates = []
+              candidates = {}
               for entry in files:
                   if entry.get("yanked", False) is not False:
                       continue
@@ -48,7 +54,8 @@ jobs:
                       raise ValueError(f"Unsupported typos distribution: {name}")
                   if int(declared_major[1]) != major:
                       continue
-                  if name.endswith(".whl"):
+                  is_wheel = name.endswith(".whl")
+                  if is_wheel:
                       parts = name.removesuffix(".whl").split("-")
                       if len(parts) < 5:
                           raise ValueError(f"Unsupported typos wheel: {name}")
@@ -61,20 +68,41 @@ jobs:
                       raise ValueError(f"Unsupported typos distribution: {name}")
                   match = stable.fullmatch(version)
                   if match:
-                      candidates.append(((int(match[1]), int(match[2])), version))
+                      wheels = candidates.setdefault((int(match[1]), int(match[2])), [])
+                      if is_wheel:
+                          wheels.append(entry)
                   elif not prerelease.fullmatch(version):
                       raise ValueError(f"Unsupported typos release format: {version}")
               if not candidates:
                   raise ValueError(f"No non-yanked stable typos {major}.x release on PyPI")
-              return max(candidates)[1]
+              minor, patch = max(candidates)
+              return f"{major}.{minor}.{patch}", candidates[minor, patch]
 
-          def install_latest(python, version, run=subprocess.run):
-              command = [str(python), "-m", "pip", "--isolated", "install", "--no-cache-dir", "--only-binary=:all:", "--index-url", "https://pypi.org/simple", f"typos=={version}"]
-              try:
-                  run(command, check=True)
-              except subprocess.CalledProcessError as error:
-                  print(f"::error::Cannot install latest typos {version} on this runner", file=sys.stderr)
-                  return error.returncode or 1
+          def install_latest(python, release, run=subprocess.run):
+              version, wheels = release
+              if not wheels:
+                  print(f"::error::No unyanked wheels for latest typos {version}", file=sys.stderr)
+                  return 1
+              with tempfile.TemporaryDirectory(prefix="sciml-typos-links-") as directory:
+                  links = Path(directory) / "wheels.html"
+                  with links.open("w", encoding="utf-8") as page:
+                      for wheel in wheels:
+                          url, _ = urldefrag(wheel["url"])
+                          href = escape(f"{url}#sha256={wheel['hashes']['sha256']}")
+                          filename = escape(wheel["filename"])
+                          requires_python = wheel.get("requires-python")
+                          requirement = f' data-requires-python="{escape(requires_python)}"' if requires_python else ""
+                          print(f'<a href="{href}"{requirement}>{filename}</a>', file=page)
+                  command = [
+                      str(python), "-m", "pip", "--isolated", "install", "--no-cache-dir",
+                      "--no-index", "--find-links", str(links), "--only-binary=:all:",
+                      "--no-deps", f"typos=={version}",
+                  ]
+                  try:
+                      run(command, check=True, env={**os.environ, "PIP_CONFIG_FILE": os.devnull})
+                  except subprocess.CalledProcessError as error:
+                      print(f"::error::Cannot install a compatible unyanked wheel for latest typos {version} on this runner", file=sys.stderr)
+                      return error.returncode
               return 0
 
           if __name__ == "__main__":
@@ -111,10 +139,13 @@ jobs:
               if path.startswith("./"):
                   path = path[2:]
               message = "\"" + item["typo"] + "\" should be \"" + "\" or \"".join(item.get("corrections") or []) + "\"."
-              print("::warning file={},line={},col={}::{}".format(escape(path, True), item["line_num"], item["byte_offset"] + 1, escape(message)))
+              location = "file=" + escape(path, True)
+              line_num = item.get("line_num")
+              if line_num is not None:
+                  location += ",line={},col={}".format(line_num, item["byte_offset"] + 1)
+              print("::warning {}::{}".format(location, escape(message)))
           '
           statuses=("${PIPESTATUS[@]}")
           set -e
           if (( statuses[1] != 0 )); then exit "${statuses[1]}"; fi
-          if (( statuses[0] != 0 && statuses[0] != 2 )); then exit "${statuses[0]}"; fi
-          "$TYPOS"
+          exit "${statuses[0]}"

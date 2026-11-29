@@ -38,6 +38,10 @@ end
     root = joinpath(@__DIR__, "..")
     requirement = strip(read(joinpath(root, ".github", "typos", "requirements.txt"), String))
     workflow = read(joinpath(root, ".github", "workflows", "spellcheck.yml"), String)
+    job = match(r"(?ms)^  typos-check:\n(.*?)(?=^  \S|\z)", workflow)
+    @test job !== nothing && occursin(r"(?m)^    permissions:\n      contents: read\n(?=^    \S)", job.captures[1])
+    checkout = job === nothing ? nothing : match(r"(?ms)^      - [^\n]+\n        uses: actions/checkout@[^\n]+\n(.*?)(?=^      - |\z)", job.captures[1])
+    @test checkout !== nothing && occursin(r"(?m)^        with:\n          persist-credentials: false$", checkout.captures[1])
     installer = match(r"(?ms)^      - name: \"Install typos\"\n.*?^        run: \|\n(.*?)(?=^      - |\z)", workflow)
     @test installer !== nothing
     if installer !== nothing
@@ -54,7 +58,7 @@ end
             exec(sys.stdin.read(), scope)
             files = [
                 {"filename": "typos-1.9.0.tar.gz", "yanked": False},
-                {"filename": "typos-1.10.0-py3-none-any.whl", "yanked": False, "requires-python": ">=999"},
+                {"filename": "typos-1.10.0-py3-none-any.whl", "yanked": False, "requires-python": ">=999", "url": "https://example.invalid/typos-1.10.0-py3-none-any.whl", "hashes": {"sha256": "0" * 64}},
                 {"filename": "typos-1.10.0.zip", "yanked": False},
                 {"filename": "typos-1.11.0.tar.gz", "yanked": ""},
                 {"filename": "typos-1.12.0rc1.tar.gz", "yanked": False},
@@ -62,9 +66,8 @@ end
                 {"filename": "typos-2.0.0.zip", "yanked": False},
             ]
             latest = scope["latest_release"](files, 1)
-            assert latest == "1.10.0", latest
             calls = []
-            def fail_on_latest(command, check):
+            def fail_on_latest(command, **kwargs):
                 calls.append(command)
                 if command[-1] == "typos==1.10.0":
                     raise subprocess.CalledProcessError(42, command)
@@ -84,6 +87,60 @@ end
             out = IOBuffer()
             err = IOBuffer()
             process = run(pipeline(ignorestatus(`python3 -I -c $driver`); stdin = IOBuffer(script.captures[1]), stdout = out, stderr = err))
+            success(process) || print(stderr, String(take!(err)))
+            @test process.exitcode == 0
+
+            local_index = raw"""
+            from hashlib import sha256
+            from pathlib import Path
+            import subprocess, sys, tempfile, venv, zipfile
+
+            scope = {"__name__": "test_only"}
+            exec(sys.stdin.read(), scope)
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                python = root / "venv" / "bin" / "python"
+                venv.create(root / "venv", with_pip=True)
+                index = root / "simple" / "typos"
+                index.mkdir(parents=True)
+                wheel = root / "typos-1.99.0-py3-none-any.whl"
+                with zipfile.ZipFile(wheel, "w") as archive:
+                    archive.writestr("typos.py", "")
+                    archive.writestr("typos-1.99.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: typos\nVersion: 1.99.0\n")
+                    archive.writestr("typos-1.99.0.dist-info/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+                    archive.writestr("typos-1.99.0.dist-info/RECORD", "")
+                digest = sha256(wheel.read_bytes()).hexdigest()
+                record = {"filename": wheel.name, "url": wheel.as_uri(), "hashes": {"sha256": digest}}
+                files = [{"filename": "typos-1.99.0.tar.gz", "yanked": False}, record]
+
+                def run_from_fixture(command, **kwargs):
+                    command = [(root / "simple").as_uri() if arg == "https://pypi.org/simple" else arg for arg in command]
+                    return subprocess.run(command, **kwargs)
+
+                def install(yanked, requires_python=None, wheel_digest=digest):
+                    record.update(yanked=yanked, **{"requires-python": requires_python})
+                    record["hashes"]["sha256"] = wheel_digest
+                    yanked_attribute = f' data-yanked="{yanked}"' if yanked else ""
+                    (index / "index.html").write_text(
+                        f'<a href="{wheel.as_uri()}#sha256={digest}"{yanked_attribute}>{wheel.name}</a>', encoding="utf-8"
+                    )
+                    latest = scope["latest_release"](files, 1)
+                    status = scope["install_latest"](python, latest, run_from_fixture)
+                    installed = any((root / "venv" / "lib").glob("python*/site-packages/typos.py"))
+                    return status, installed
+
+                for reason, yanked, requires_python, wheel_digest in (
+                    ("yanked wheel", "withdrawn binary", None, digest),
+                    ("incompatible Python", False, ">=999", digest),
+                    ("invalid hash", False, None, "0" * 64),
+                ):
+                    status, installed = install(yanked, requires_python, wheel_digest)
+                    assert status != 0 and not installed, (reason, status, installed)
+                assert install(False) == (0, True)
+            """
+            output = IOBuffer()
+            process = run(pipeline(ignorestatus(`python3 -I -c $local_index`); stdin = IOBuffer(script.captures[1]), stdout = output, stderr = output))
+            success(process) || print(stderr, String(take!(output)))
             @test process.exitcode == 0
         end
     end
@@ -101,16 +158,20 @@ end
             executable = joinpath(bin, "typos")
             write(
                 executable, raw"""#!/usr/bin/env bash
+                printf 'call\n' >> "$CALLS"
                 if [[ "$1" == "--format" ]]; then
                   if [[ "$SCENARIO" == "error" ]]; then exit 7; fi
                   if [[ "$SCENARIO" == "invalid" ]]; then echo invalid; exit 2; fi
                   if [[ "$SCENARIO" == "typo" ]]; then
+                    printf '%s\n' '{"type":"typo","path":"./sample.txt","byte_offset":0,"typo":"oops%","corrections":["the"]}'
+                    printf 'spellcheck failed\n' >&2
+                  fi
+                  if [[ "$SCENARIO" == "typo" || "$SCENARIO" == "exit-status" ]]; then
                     printf '%s\n' '{"type":"typo","path":"./a,b:c%.jl","line_num":1,"byte_offset":8,"typo":"oops%","corrections":["the"]}'
                     exit 2
                   fi
                   exit 0
                 fi
-                if [[ "$SCENARIO" == "typo" ]]; then echo 'spellcheck failed'; exit 2; fi
                 exit 0
                 """
             )
@@ -118,15 +179,20 @@ end
             function check(scenario)
                 out = IOBuffer()
                 err = IOBuffer()
-                cmd = addenv(`bash -c $shell`, "PATH" => dir * ":" * ENV["PATH"], "TYPOS" => executable, "SCENARIO" => scenario)
+                calls = joinpath(dir, scenario)
+                cmd = addenv(`bash -e -o pipefail -c $shell`, "TYPOS" => executable, "SCENARIO" => scenario, "CALLS" => calls)
                 process = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err))
+                @test isfile(calls) && readlines(calls) == ["call"]
                 return process.exitcode, String(take!(out)), String(take!(err))
             end
-            code, output, _ = check("typo")
+            code, output, errors = check("typo")
             @test code == 2
+            @test occursin("::warning file=sample.txt::", output)
             @test occursin("::warning file=a%2Cb%3Ac%25.jl,line=1,col=9::", output)
             @test occursin("oops%25", output)
-            @test occursin("spellcheck failed", output)
+            @test errors == "spellcheck failed\n"
+            code, _, _ = check("exit-status")
+            @test code == 2
             code, output, _ = check("clean")
             @test code == 0 && isempty(output)
             code, _, _ = check("error")

@@ -342,9 +342,13 @@ comments. Inputs: `directory` (`"."`), `julia-version` (`"1"`),
 ### `spellcheck.yml`
 
 Spell-checks the repo with [`crate-ci/typos`](https://github.com/crate-ci/typos),
-installing the latest non-yanked stable release within the supported major from
-PyPI in an isolated environment. Automatic updates and major-version proposals
-depend on upstream publishing releases to PyPI. No inputs.
+selecting the newest stable release with a non-yanked distribution in the
+supported major from PyPI on each run. The job installs a compatible non-yanked
+wheel for that release in an isolated environment and checks its PyPI SHA-256
+digest. The job fails if it cannot install a compatible wheel for that release.
+The job has only `contents: read` permission, and checkout does not persist Git
+credentials. Callers that set token permissions must grant `contents: read`.
+No inputs.
 
 ```yaml
 jobs:
@@ -356,7 +360,8 @@ jobs:
 > Don't carry a `typos` ignore/version pin in each repo — the shared workflow
 > tracks a current `typos`, so you get fixes and dictionary updates centrally.
 
-Dependabot tracks the `typos` major version in `.github/typos/requirements.txt`.
+Dependabot proposes major-version changes to `.github/typos/requirements.txt`.
+Update `MAJOR` in the shared workflow in the same PR before merging.
 
 ### `benchmark.yml`
 

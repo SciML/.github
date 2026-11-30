@@ -263,7 +263,14 @@ jobs:
         # name must be dynamic, which the env: map can't express, so write it to
         # $GITHUB_ENV here.
         if: "${{ steps.prerelease-gate.outputs.run != 'false' }}"
-        run: echo "${{ inputs.group-env-name }}=${{ inputs.group }}" >> "$GITHUB_ENV"
+        shell: julia --startup-file=no {0}
+        env:
+          TEST_GROUP_ENV_NAME: ${{ inputs.group-env-name }}
+          TEST_GROUP: ${{ inputs.group }}
+        run: |
+          open(ENV["GITHUB_ENV"], "a") do io
+              println(io, ENV["TEST_GROUP_ENV_NAME"], '=', ENV["TEST_GROUP"])
+          end
 
       - name: "Run tests ${{ inputs.self-hosted && '' || format('on {0}', inputs.os) }} with Julia v${{ inputs.julia-version }}"
         if: "${{ steps.prerelease-gate.outputs.run != 'false' }}"

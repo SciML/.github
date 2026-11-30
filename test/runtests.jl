@@ -8,6 +8,24 @@ include(SCRIPT)
 const DEVELOP_SCRIPT = joinpath(@__DIR__, "..", "scripts", "develop_sources.jl")
 include(DEVELOP_SCRIPT)
 
+@testset "Reusable workflow step shells" begin
+    workflows = joinpath(@__DIR__, "..", ".github", "workflows")
+    for (file, name, shell) in (
+            ("documentation.yml", "Build and Deploy Documentation", "bash"),
+            ("downgrade.yml", "Compute effective downgrade skip list", "bash"),
+            ("tests.yml", raw"Set test group env (${{ inputs.group-env-name }})", "julia --startup-file=no {0}"),
+        )
+        @testset "$file" begin
+            workflow = read(joinpath(workflows, file), String)
+            step_pattern = Regex("^      - name: \"\\Q$name\\E\"\\r?\\n.*?(?=^ {0,7}\\S|\\z)", "ms")
+            shell_pattern = Regex("^        shell: \\Q$shell\\E[ \\t]*\\r?\$", "m")
+            steps = collect(eachmatch(step_pattern, workflow))
+            @test length(steps) == 1
+            @test any(step -> occursin(shell_pattern, step.match), steps)
+        end
+    end
+end
+
 # Build a fixture monorepo `lib/` tree in a temp dir.
 #   A  (base, no internal deps)
 #   B  deps A

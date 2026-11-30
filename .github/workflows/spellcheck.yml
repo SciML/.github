@@ -94,7 +94,7 @@ jobs:
                           requirement = f' data-requires-python="{escape(requires_python)}"' if requires_python else ""
                           print(f'<a href="{href}"{requirement}>{filename}</a>', file=page)
                   command = [
-                      str(python), "-m", "pip", "--isolated", "install", "--no-cache-dir",
+                      str(python), "-I", "-m", "pip", "--isolated", "install", "--no-cache-dir",
                       "--no-index", "--find-links", str(links), "--only-binary=:all:",
                       "--no-deps", f"typos=={version}",
                   ]
@@ -133,17 +133,19 @@ jobs:
 
           for line in sys.stdin:
               item = json.loads(line)
-              if item.get("type") != "typo":
+              kind = item.get("type")
+              if kind not in ("typo", "error"):
                   continue
-              path = item["path"]
-              if path.startswith("./"):
-                  path = path[2:]
+              path = item.get("path") if kind == "error" else item["path"]
+              location = " file=" + escape(path.removeprefix("./"), True) if path is not None else ""
+              if kind == "error":
+                  print("::error{}::{}".format(location, escape(item["msg"])))
+                  continue
               message = "\"" + item["typo"] + "\" should be \"" + "\" or \"".join(item.get("corrections") or []) + "\"."
-              location = "file=" + escape(path, True)
               line_num = item.get("line_num")
               if line_num is not None:
                   location += ",line={},col={}".format(line_num, item["byte_offset"] + 1)
-              print("::warning {}::{}".format(location, escape(message)))
+              print("::warning{}::{}".format(location, escape(message)))
           '
           statuses=("${PIPESTATUS[@]}")
           set -e

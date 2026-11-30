@@ -90,7 +90,7 @@ end
             success(process) || print(stderr, String(take!(err)))
             @test process.exitcode == 0
 
-            local_index = raw"""
+            local_wheel = raw"""
             from hashlib import sha256
             from pathlib import Path
             import subprocess, sys, tempfile, venv, zipfile
@@ -101,8 +101,8 @@ end
                 root = Path(directory)
                 python = root / "venv" / "bin" / "python"
                 venv.create(root / "venv", with_pip=True)
-                index = root / "simple" / "typos"
-                index.mkdir(parents=True)
+                caller = root / "caller"
+                caller.mkdir()
                 wheel = root / "typos-1.99.0-py3-none-any.whl"
                 with zipfile.ZipFile(wheel, "w") as archive:
                     archive.writestr("typos.py", "")
@@ -113,17 +113,14 @@ end
                 record = {"filename": wheel.name, "url": wheel.as_uri(), "hashes": {"sha256": digest}}
                 files = [{"filename": "typos-1.99.0.tar.gz", "yanked": False}, record]
 
+                commands = []
                 def run_from_fixture(command, **kwargs):
-                    command = [(root / "simple").as_uri() if arg == "https://pypi.org/simple" else arg for arg in command]
-                    return subprocess.run(command, **kwargs)
+                    commands.append(command)
+                    return subprocess.run(command, cwd=caller, **kwargs)
 
                 def install(yanked, requires_python=None, wheel_digest=digest):
                     record.update(yanked=yanked, **{"requires-python": requires_python})
                     record["hashes"]["sha256"] = wheel_digest
-                    yanked_attribute = f' data-yanked="{yanked}"' if yanked else ""
-                    (index / "index.html").write_text(
-                        f'<a href="{wheel.as_uri()}#sha256={digest}"{yanked_attribute}>{wheel.name}</a>', encoding="utf-8"
-                    )
                     latest = scope["latest_release"](files, 1)
                     status = scope["install_latest"](python, latest, run_from_fixture)
                     installed = any((root / "venv" / "lib").glob("python*/site-packages/typos.py"))
@@ -137,9 +134,17 @@ end
                     status, installed = install(yanked, requires_python, wheel_digest)
                     assert status != 0 and not installed, (reason, status, installed)
                 assert install(False) == (0, True)
+                command = commands[-1]
+                interpreter = command[:command.index("-m")]
+                check_search_path = (
+                    "import os, sys; "
+                    "assert all(os.path.abspath(path) != os.getcwd() for path in sys.path), "
+                    "'pip interpreter searches the caller checkout'"
+                )
+                subprocess.run([*interpreter, "-c", check_search_path], cwd=caller, check=True)
             """
             output = IOBuffer()
-            process = run(pipeline(ignorestatus(`python3 -I -c $local_index`); stdin = IOBuffer(script.captures[1]), stdout = output, stderr = output))
+            process = run(pipeline(ignorestatus(`python3 -I -c $local_wheel`); stdin = IOBuffer(script.captures[1]), stdout = output, stderr = output))
             success(process) || print(stderr, String(take!(output)))
             @test process.exitcode == 0
         end
@@ -161,6 +166,11 @@ end
                 printf 'call\n' >> "$CALLS"
                 if [[ "$1" == "--format" ]]; then
                   if [[ "$SCENARIO" == "error" ]]; then exit 7; fi
+                  if [[ "$SCENARIO" == "io-error" ]]; then
+                    printf '%s\n' '{"type":"error","path":"./restricted/a,b:c%.txt","msg":"Permission denied (os error 13)\r\n100%"}'
+                    printf '%s\n' '{"type":"error","msg":"Cannot read input"}'
+                    exit 1
+                  fi
                   if [[ "$SCENARIO" == "invalid" ]]; then echo invalid; exit 2; fi
                   if [[ "$SCENARIO" == "typo" ]]; then
                     printf '%s\n' '{"type":"typo","path":"./sample.txt","byte_offset":0,"typo":"oops%","corrections":["the"]}'
@@ -197,6 +207,12 @@ end
             @test code == 0 && isempty(output)
             code, _, _ = check("error")
             @test code == 7
+            code, output, _ = check("io-error")
+            @test code == 1
+            @test split(chomp(output), '\n') == [
+                "::error file=restricted/a%2Cb%3Ac%25.txt::Permission denied (os error 13)%0D%0A100%25",
+                "::error::Cannot read input",
+            ]
             code, _, _ = check("invalid")
             @test code != 0
         end

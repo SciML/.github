@@ -482,6 +482,16 @@ end
     end
 end
 
+@testset "typos major release tracking" begin
+    root = joinpath(@__DIR__, "..")
+    manifest = joinpath(root, ".github", "typos", "requirements.txt")
+    @test isfile(manifest)
+    if isfile(manifest)
+        requirement = strip(read(manifest, String))
+        @test occursin(r"^typos==[1-9][0-9]*\.\*$", requirement)
+    end
+end
+
 @testset "downstream.yml selects a monorepo package project" begin
     txt = read(joinpath(@__DIR__, "..", ".github", "workflows", "downstream.yml"), String)
     @test occursin("subdir:", txt)

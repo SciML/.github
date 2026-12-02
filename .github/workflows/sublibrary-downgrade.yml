@@ -47,6 +47,11 @@ on:
         default: ""
         required: false
         type: string
+      coverage:
+        description: "Run tests with code coverage. Coverage files stay on the runner."
+        default: false
+        required: false
+        type: boolean
 
 jobs:
   discover:
@@ -199,3 +204,4 @@ jobs:
         with:
           project: ${{ matrix.project }}
           allow_reresolve: false
+          coverage: ${{ inputs.coverage }}

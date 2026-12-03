@@ -59,8 +59,8 @@ on:
         required: false
         type: string
       coverage:
-        description: "Run the tests with code coverage (julia-runtest's `coverage`). This workflow doesn't process or upload it, so `false` only saves test time."
-        default: true
+        description: "Run tests with code coverage. Coverage files stay on the runner."
+        default: false
         required: false
         type: boolean
 

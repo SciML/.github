@@ -1,0 +1,50 @@
+name: "Reusable Sublibrary Test Shard"
+
+on:
+  workflow_call:
+    inputs:
+      cells:
+        required: true
+        type: string
+      coverage:
+        required: true
+        type: boolean
+      group-env-name:
+        required: true
+        type: string
+      check-bounds:
+        required: true
+        type: string
+      allow-reresolve:
+        required: true
+        type: boolean
+      cache:
+        required: true
+        type: boolean
+      auto-precompile:
+        required: true
+        type: boolean
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.cells) }}
+    name: "${{ matrix.project }}${{ matrix.group != 'Core' && format(' [{0}]', matrix.group) || '' }} / Julia ${{ matrix.version }}"
+    uses: "./.github/workflows/tests.yml"
+    with:
+      project: "${{ matrix.project }}"
+      group: "${{ matrix.group }}"
+      group-env-name: "${{ inputs.group-env-name }}"
+      julia-version: "${{ matrix.version }}"
+      runner: ${{ toJson(matrix.runner) }}
+      timeout-minutes: ${{ matrix.timeout }}
+      num-threads: "${{ matrix.num_threads }}"
+      check-bounds: "${{ inputs.check-bounds }}"
+      allow-reresolve: ${{ inputs.allow-reresolve }}
+      coverage: ${{ inputs.coverage }}
+      coverage-directories: "${{ matrix.project }}/src,${{ matrix.project }}/ext"
+      cache: ${{ inputs.cache }}
+      auto-precompile: ${{ inputs.auto-precompile }}
+    secrets: "inherit"

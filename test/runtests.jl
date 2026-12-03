@@ -700,18 +700,12 @@ end
     @test first(precompile_at) < first(steps_at)
     @test occursin("JULIA_PKG_PRECOMPILE_AUTO: \"\${{ inputs.auto-precompile && '1' || '0' }}\"", tests)
 
-    # Both fan-out workflows expose the input and forward it, or a caller has no
-    # way to set it: a job that `uses:` a reusable workflow may not carry `env:`.
-    for p in ("grouped-tests.yml", "sublibrary-project-tests.yml")
+    # A job that calls a reusable workflow can pass inputs but cannot set env.
+    for p in ("grouped-tests.yml", "sublibrary-project-tests.yml", "sublibrary-test-shard.yml")
         txt = wf(p)
         @test occursin("auto-precompile:", txt)
         @test occursin("auto-precompile: \${{ inputs.auto-precompile }}", txt)
     end
-
-    # sublibrary-project-tests fans out over four shards; every one must forward
-    # it, otherwise the setting silently applies to only part of the matrix.
-    subs = wf("sublibrary-project-tests.yml")
-    @test count("auto-precompile: \${{ inputs.auto-precompile }}", subs) == 4
 end
 
 @testset "sublibrary downgrade restores project metadata for QA" begin

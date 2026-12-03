@@ -778,11 +778,9 @@ The script's output modes:
 
 Lists the affected `lib/*` (with change detection) and runs each via
 `tests.yml` `project: lib/X`, expanding `test_groups.toml`. No root dispatcher
-needed. The affected-sublibrary matrix is sharded into 200-cell batches across
-parallel `test-N` jobs so no single `strategy.matrix` exceeds GitHub's hard
-256-jobs-per-matrix cap (above it GitHub instantiates no cells and fails the run
-with nothing scheduled — reached by monorepo-wide changes that touch many
-sublibraries at once, e.g. a QA/ExplicitImports conversion).
+needed. Each nonempty batch of up to 200 test cells runs in its own matrix,
+up to 800 cells per run. When the detector returns an empty matrix, the
+`Affected sublibraries` job is skipped.
 
 | Input | Type | Default | Description |
 |---|---|---|---|
@@ -824,6 +822,7 @@ Downgrade-compat tests for each `lib/*` sublibrary.
 | `exclude` | string | `""` | Space-separated sublibrary names to exclude from auto-discovery. |
 | `group-env-name` | string | `""` | Optional group env var name (e.g. `ODEDIFFEQ_TEST_GROUP`). |
 | `group-env-value` | string | `""` | Value for `group-env-name`. |
+| `runner` | string | `""` | Test runner label. An empty label selects `ubuntu-latest`. Jobs with apt packages or a container always use `ubuntu-24.04`. |
 | `apt-packages` | string | `""` | Space-separated apt packages to install before building/testing (Linux only). |
 | `container` | string | `""` | Docker container image to run the job in (e.g. `cmhyett/julia-fenics:latest` for Python-stack packages). Empty = no container. |
 

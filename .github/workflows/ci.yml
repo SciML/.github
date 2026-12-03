@@ -53,10 +53,12 @@ jobs:
       - name: "Run resolver tests"
         run: python3 -m unittest discover -s test -p 'test_resolve_monorepo_tagbot.py' -v
 
-  dependabot-config-tests:
-    name: "Dependabot config tests"
+  workflow-config-tests:
+    name: "Workflow configuration tests"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - name: "Run Dependabot YAML tests"
         run: ruby test/test_dependabot.rb
+      - name: "Run sublibrary shard tests"
+        run: ruby test/test_sublibrary_shards.rb

@@ -480,6 +480,15 @@ end
         @test resolve(apt = "", container = "", default = ["self-hosted", "Linux", "X64", "gpu"]) ==
             ["self-hosted", "Linux", "X64", "gpu"]
     end
+
+    @testset "sublibrary downgrade accepts a runner label" begin
+        workflow = read(wf("sublibrary-downgrade.yml"), String)
+        @test occursin(r"(?m)^      runner:\n(?:        [^\n]*\n)*?        type: string$", workflow)
+        @test occursin(
+            """runs-on: \${{ (inputs.apt-packages != '' || inputs.container != '') && fromJSON('["ubuntu-24.04"]') || inputs.runner || 'ubuntu-latest' }}""",
+            workflow,
+        )
+    end
 end
 
 @testset "typos major release tracking" begin

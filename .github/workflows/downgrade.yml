@@ -141,6 +141,10 @@ jobs:
           done
 
       - uses: julia-actions/julia-downgrade-compat@v2
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://github.com/JuliaLang/Resolver.jl.git.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/StefanKarpinski/Resolver.jl.git"
         with:
           skip: "${{ env.EFFECTIVE_SKIP }}"
           projects: "${{ inputs.projects }}"

@@ -263,6 +263,7 @@ to catch under-specified `[compat]` lower bounds.
 | `self-hosted` / `os` | | `false` / `ubuntu-latest` | Runner selection. |
 | `apt-packages` | string | `""` | Space-separated apt packages to install before building/testing (Linux only). |
 | `container` | string | `""` | Docker container image to run the job in (e.g. `cmhyett/julia-fenics:latest` for Python-stack packages). Empty = no container. |
+| `coverage` | boolean | `false` | Run tests with code coverage. Coverage files stay on the runner. |
 
 ```yaml
 jobs:
@@ -299,12 +300,36 @@ documentation (and runs doctests, with coverage).
 | `coverage` | boolean | `true` | Collect doctest coverage. |
 | `coverage-directories` | string | `"src,ext"` | Coverage dirs. |
 | `continue-on-error` | boolean | — | Don't fail the run if the job fails. |
+| `upload-artifact` | boolean | `false` | Upload `docs/build` as a workflow artifact when the build succeeds. |
+| `artifact-name` | string | `"docs-artifact"` | Name of the documentation artifact. |
+| `artifact-retention-days` | number | `3` | Days to keep that artifact (`0` = repository default). |
 
 ```yaml
 jobs:
   docs:
     uses: "SciML/.github/.github/workflows/documentation.yml@v1"
     secrets: "inherit"
+```
+
+Pull requests from forks can't deploy a documentation preview, so the job
+only reports whether the docs build. To let reviewers download and inspect
+the rendered docs, set `upload-artifact: true`; the site then appears as
+`docs-artifact` under the run's **Artifacts**. The build must produce files in
+`docs/build`; the upload fails if that directory has no files. When multiple
+documentation jobs run together, give each artifact a distinct name:
+
+```yaml
+jobs:
+  docs:
+    strategy:
+      matrix:
+        julia: ["1", "lts"]
+    uses: "SciML/.github/.github/workflows/documentation.yml@v1"
+    secrets: "inherit"
+    with:
+      julia-version: ${{ matrix.julia }}
+      upload-artifact: true
+      artifact-name: docs-${{ matrix.julia }}
 ```
 
 ### `runic.yml`
@@ -341,13 +366,7 @@ comments. Inputs: `directory` (`"."`), `julia-version` (`"1"`),
 
 ### `spellcheck.yml`
 
-Spell-checks the repo with [`crate-ci/typos`](https://github.com/crate-ci/typos),
-selecting the newest stable release with a non-yanked distribution in the
-supported major from PyPI on each run. The job installs a compatible non-yanked
-wheel for that release in an isolated environment and checks its PyPI SHA-256
-digest. The job fails if it cannot install a compatible wheel for that release.
-The job has only `contents: read` permission, and checkout does not persist Git
-credentials. Callers that set token permissions must grant `contents: read`.
+Spell-checks the repo with [`crate-ci/typos`](https://github.com/crate-ci/typos).
 No inputs.
 
 ```yaml
@@ -360,8 +379,7 @@ jobs:
 > Don't carry a `typos` ignore/version pin in each repo — the shared workflow
 > tracks a current `typos`, so you get fixes and dictionary updates centrally.
 
-Dependabot proposes major-version changes to `.github/typos/requirements.txt`.
-Update `MAJOR` in the shared workflow in the same PR before merging.
+Dependabot tracks the `typos` major version in `.github/typos/requirements.txt`.
 
 ### `benchmark.yml`
 
@@ -760,11 +778,9 @@ The script's output modes:
 
 Lists the affected `lib/*` (with change detection) and runs each via
 `tests.yml` `project: lib/X`, expanding `test_groups.toml`. No root dispatcher
-needed. The affected-sublibrary matrix is sharded into 200-cell batches across
-parallel `test-N` jobs so no single `strategy.matrix` exceeds GitHub's hard
-256-jobs-per-matrix cap (above it GitHub instantiates no cells and fails the run
-with nothing scheduled — reached by monorepo-wide changes that touch many
-sublibraries at once, e.g. a QA/ExplicitImports conversion).
+needed. Each nonempty batch of up to 200 test cells runs in its own matrix,
+up to 800 cells per run. When the detector returns an empty matrix, the
+`Affected sublibraries` job is skipped.
 
 | Input | Type | Default | Description |
 |---|---|---|---|
@@ -806,8 +822,10 @@ Downgrade-compat tests for each `lib/*` sublibrary.
 | `exclude` | string | `""` | Space-separated sublibrary names to exclude from auto-discovery. |
 | `group-env-name` | string | `""` | Optional group env var name (e.g. `ODEDIFFEQ_TEST_GROUP`). |
 | `group-env-value` | string | `""` | Value for `group-env-name`. |
+| `runner` | string | `""` | Test runner label. An empty label selects `ubuntu-latest`. Jobs with apt packages or a container always use `ubuntu-24.04`. |
 | `apt-packages` | string | `""` | Space-separated apt packages to install before building/testing (Linux only). |
 | `container` | string | `""` | Docker container image to run the job in (e.g. `cmhyett/julia-fenics:latest` for Python-stack packages). Empty = no container. |
+| `coverage` | boolean | `false` | Run tests with code coverage. Coverage files stay on the runner. |
 
 ```yaml
 jobs:

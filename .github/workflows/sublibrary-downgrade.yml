@@ -37,6 +37,11 @@ on:
         default: ""
         required: false
         type: string
+      runner:
+        description: "Runner label for tests without apt packages or a container (defaults to ubuntu-latest)"
+        default: ""
+        required: false
+        type: string
       apt-packages:
         description: "Space-separated apt packages to install before building/testing (Linux only)."
         default: ""
@@ -47,6 +52,11 @@ on:
         default: ""
         required: false
         type: string
+      coverage:
+        description: "Run tests with code coverage. Coverage files stay on the runner."
+        default: false
+        required: false
+        type: boolean
 
 jobs:
   discover:
@@ -93,9 +103,8 @@ jobs:
     # apt-packages / container legs need passwordless sudo / docker, absent on
     # the SciML self-hosted demeter*/arctic* pool (which squats only the
     # `ubuntu-latest` label, not `ubuntu-24.04`). Pin `ubuntu-24.04` to force
-    # GitHub-hosted in that case; otherwise keep `ubuntu-latest`, which the
-    # self-hosted pool answers (throughput).
-    runs-on: ${{ (inputs.apt-packages != '' || inputs.container != '') && fromJSON('["ubuntu-24.04"]') || 'ubuntu-latest' }}
+    # GitHub-hosted in that case.
+    runs-on: ${{ (inputs.apt-packages != '' || inputs.container != '') && fromJSON('["ubuntu-24.04"]') || inputs.runner || 'ubuntu-latest' }}
     container: ${{ inputs.container }}
     strategy:
       fail-fast: false
@@ -199,3 +208,4 @@ jobs:
         with:
           project: ${{ matrix.project }}
           allow_reresolve: false
+          coverage: ${{ inputs.coverage }}

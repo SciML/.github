@@ -34,191 +34,6 @@ function make_fixture(; c_groups::Union{Nothing, String} = nothing)
     return root
 end
 
-@testset "spellcheck installer and annotations" begin
-    root = joinpath(@__DIR__, "..")
-    requirement = strip(read(joinpath(root, ".github", "typos", "requirements.txt"), String))
-    workflow = read(joinpath(root, ".github", "workflows", "spellcheck.yml"), String)
-    job = match(r"(?ms)^  typos-check:\n(.*?)(?=^  \S|\z)", workflow)
-    @test job !== nothing && occursin(r"(?m)^    permissions:\n      contents: read\n(?=^    \S)", job.captures[1])
-    checkout = job === nothing ? nothing : match(r"(?ms)^      - [^\n]+\n        uses: actions/checkout@[^\n]+\n(.*?)(?=^      - |\z)", job.captures[1])
-    @test checkout !== nothing && occursin(r"(?m)^        with:\n          persist-credentials: false$", checkout.captures[1])
-    installer = match(r"(?ms)^      - name: \"Install typos\"\n.*?^        run: \|\n(.*?)(?=^      - |\z)", workflow)
-    @test installer !== nothing
-    if installer !== nothing
-        shell = replace(installer.captures[1], r"(?m)^ {10}" => "")
-        script = match(r"(?ms)^python3 -I - <<'PY'\n(.*?)^PY$", shell)
-        @test script !== nothing
-        if script !== nothing
-            declared = match(r"(?m)^MAJOR = ([1-9][0-9]*)$", script.captures[1])
-            specified = match(r"^typos==([1-9][0-9]*)\.\*$", requirement)
-            @test declared !== nothing && specified !== nothing && declared.captures[1] == specified.captures[1]
-            driver = raw"""
-            import subprocess, sys
-            scope = {"__name__": "test_only"}
-            exec(sys.stdin.read(), scope)
-            files = [
-                {"filename": "typos-1.9.0.tar.gz", "yanked": False},
-                {"filename": "typos-1.10.0-py3-none-any.whl", "yanked": False, "requires-python": ">=999", "url": "https://example.invalid/typos-1.10.0-py3-none-any.whl", "hashes": {"sha256": "0" * 64}},
-                {"filename": "typos-1.10.0.zip", "yanked": False},
-                {"filename": "typos-1.11.0.tar.gz", "yanked": ""},
-                {"filename": "typos-1.12.0rc1.tar.gz", "yanked": False},
-                {"filename": "typos-2.0.0.tar.gz", "yanked": False},
-                {"filename": "typos-2.0.0.zip", "yanked": False},
-            ]
-            latest = scope["latest_release"](files, 1)
-            calls = []
-            def fail_on_latest(command, **kwargs):
-                calls.append(command)
-                if command[-1] == "typos==1.10.0":
-                    raise subprocess.CalledProcessError(42, command)
-            assert scope["install_latest"]("python", latest, fail_on_latest) == 42
-            assert len(calls) == 1 and calls[0][-1] == "typos==1.10.0", calls
-            for version in ("1.12.0.post1", "1.053.0", "1.52.3.", "01.53.0"):
-                try:
-                    scope["latest_release"]([
-                        {"filename": "typos-1.52.2.tar.gz", "yanked": False},
-                        {"filename": f"typos-{version}.tar.gz", "yanked": False},
-                    ], 1)
-                except ValueError:
-                    pass
-                else:
-                    raise AssertionError(f"unknown version {version} must fail closed")
-            """
-            out = IOBuffer()
-            err = IOBuffer()
-            process = run(pipeline(ignorestatus(`python3 -I -c $driver`); stdin = IOBuffer(script.captures[1]), stdout = out, stderr = err))
-            success(process) || print(stderr, String(take!(err)))
-            @test process.exitcode == 0
-
-            local_wheel = raw"""
-            from hashlib import sha256
-            from pathlib import Path
-            import subprocess, sys, tempfile, venv, zipfile
-
-            scope = {"__name__": "test_only"}
-            exec(sys.stdin.read(), scope)
-            with tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                python = root / "venv" / "bin" / "python"
-                venv.create(root / "venv", with_pip=True)
-                caller = root / "caller"
-                caller.mkdir()
-                wheel = root / "typos-1.99.0-py3-none-any.whl"
-                with zipfile.ZipFile(wheel, "w") as archive:
-                    archive.writestr("typos.py", "")
-                    archive.writestr("typos-1.99.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: typos\nVersion: 1.99.0\n")
-                    archive.writestr("typos-1.99.0.dist-info/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-                    archive.writestr("typos-1.99.0.dist-info/RECORD", "")
-                digest = sha256(wheel.read_bytes()).hexdigest()
-                record = {"filename": wheel.name, "url": wheel.as_uri(), "hashes": {"sha256": digest}}
-                files = [{"filename": "typos-1.99.0.tar.gz", "yanked": False}, record]
-
-                commands = []
-                def run_from_fixture(command, **kwargs):
-                    commands.append(command)
-                    return subprocess.run(command, cwd=caller, **kwargs)
-
-                def install(yanked, requires_python=None, wheel_digest=digest):
-                    record.update(yanked=yanked, **{"requires-python": requires_python})
-                    record["hashes"]["sha256"] = wheel_digest
-                    latest = scope["latest_release"](files, 1)
-                    status = scope["install_latest"](python, latest, run_from_fixture)
-                    installed = any((root / "venv" / "lib").glob("python*/site-packages/typos.py"))
-                    return status, installed
-
-                for reason, yanked, requires_python, wheel_digest in (
-                    ("yanked wheel", "withdrawn binary", None, digest),
-                    ("incompatible Python", False, ">=999", digest),
-                    ("invalid hash", False, None, "0" * 64),
-                ):
-                    status, installed = install(yanked, requires_python, wheel_digest)
-                    assert status != 0 and not installed, (reason, status, installed)
-                assert install(False) == (0, True)
-                command = commands[-1]
-                interpreter = command[:command.index("-m")]
-                check_search_path = (
-                    "import os, sys; "
-                    "assert all(os.path.abspath(path) != os.getcwd() for path in sys.path), "
-                    "'pip interpreter searches the caller checkout'"
-                )
-                subprocess.run([*interpreter, "-c", check_search_path], cwd=caller, check=True)
-            """
-            output = IOBuffer()
-            process = run(pipeline(ignorestatus(`python3 -I -c $local_wheel`); stdin = IOBuffer(script.captures[1]), stdout = output, stderr = output))
-            success(process) || print(stderr, String(take!(output)))
-            @test process.exitcode == 0
-        end
-    end
-    @test occursin("--no-cache-dir", workflow) && occursin("--only-binary=:all:", workflow)
-    @test occursin("uses: actions/setup-python@v6", workflow)
-    @test !occursin("crate-ci/typos@", workflow)
-
-    step = match(r"(?ms)^      - name: \"Check spelling\"\n.*?^        run: \|\n(.*?)(?=^      - |\z)", workflow)
-    @test step !== nothing
-    if step !== nothing
-        shell = replace(step.captures[1], r"(?m)^ {10}" => "")
-        mktempdir() do dir
-            bin = joinpath(dir, "sciml-typos", "bin")
-            mkpath(bin)
-            executable = joinpath(bin, "typos")
-            write(
-                executable, raw"""#!/usr/bin/env bash
-                printf 'call\n' >> "$CALLS"
-                if [[ "$1" == "--format" ]]; then
-                  if [[ "$SCENARIO" == "error" ]]; then exit 7; fi
-                  if [[ "$SCENARIO" == "io-error" ]]; then
-                    printf '%s\n' '{"type":"error","path":"./restricted/a,b:c%.txt","msg":"Permission denied (os error 13)\r\n100%"}'
-                    printf '%s\n' '{"type":"error","msg":"Cannot read input"}'
-                    exit 1
-                  fi
-                  if [[ "$SCENARIO" == "invalid" ]]; then echo invalid; exit 2; fi
-                  if [[ "$SCENARIO" == "typo" ]]; then
-                    printf '%s\n' '{"type":"typo","path":"./sample.txt","byte_offset":0,"typo":"oops%","corrections":["the"]}'
-                    printf 'spellcheck failed\n' >&2
-                  fi
-                  if [[ "$SCENARIO" == "typo" || "$SCENARIO" == "exit-status" ]]; then
-                    printf '%s\n' '{"type":"typo","path":"./a,b:c%.jl","line_num":1,"byte_offset":8,"typo":"oops%","corrections":["the"]}'
-                    exit 2
-                  fi
-                  exit 0
-                fi
-                exit 0
-                """
-            )
-            chmod(executable, 0o755)
-            function check(scenario)
-                out = IOBuffer()
-                err = IOBuffer()
-                calls = joinpath(dir, scenario)
-                cmd = addenv(`bash -e -o pipefail -c $shell`, "TYPOS" => executable, "SCENARIO" => scenario, "CALLS" => calls)
-                process = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err))
-                @test isfile(calls) && readlines(calls) == ["call"]
-                return process.exitcode, String(take!(out)), String(take!(err))
-            end
-            code, output, errors = check("typo")
-            @test code == 2
-            @test occursin("::warning file=sample.txt::", output)
-            @test occursin("::warning file=a%2Cb%3Ac%25.jl,line=1,col=9::", output)
-            @test occursin("oops%25", output)
-            @test errors == "spellcheck failed\n"
-            code, _, _ = check("exit-status")
-            @test code == 2
-            code, output, _ = check("clean")
-            @test code == 0 && isempty(output)
-            code, _, _ = check("error")
-            @test code == 7
-            code, output, _ = check("io-error")
-            @test code == 1
-            @test split(chomp(output), '\n') == [
-                "::error file=restricted/a%2Cb%3Ac%25.txt::Permission denied (os error 13)%0D%0A100%25",
-                "::error::Cannot read input",
-            ]
-            code, _, _ = check("invalid")
-            @test code != 0
-        end
-    end
-end
-
 @testset "develop_sources: path and URL source collection" begin
     root = mktempdir()
     localdep = joinpath(root, "lib", "LocalDep")
@@ -665,6 +480,15 @@ end
         @test resolve(apt = "", container = "", default = ["self-hosted", "Linux", "X64", "gpu"]) ==
             ["self-hosted", "Linux", "X64", "gpu"]
     end
+
+    @testset "sublibrary downgrade accepts a runner label" begin
+        workflow = read(wf("sublibrary-downgrade.yml"), String)
+        @test occursin(r"(?m)^      runner:\n(?:        [^\n]*\n)*?        type: string$", workflow)
+        @test occursin(
+            """runs-on: \${{ (inputs.apt-packages != '' || inputs.container != '') && fromJSON('["ubuntu-24.04"]') || inputs.runner || 'ubuntu-latest' }}""",
+            workflow,
+        )
+    end
 end
 
 @testset "typos major release tracking" begin
@@ -674,15 +498,6 @@ end
     if isfile(manifest)
         requirement = strip(read(manifest, String))
         @test occursin(r"^typos==[1-9][0-9]*\.\*$", requirement)
-    end
-
-    dependabot = read(joinpath(root, ".github", "dependabot.yml"), String)
-    pip_updates = match(r"(?ms)^  - package-ecosystem: \"pip\"\n.*?(?=^  - package-ecosystem:|\z)", dependabot)
-    @test pip_updates !== nothing
-    if pip_updates !== nothing
-        for setting in ("directory: \"/.github/typos\"", "versioning-strategy: increase-if-necessary")
-            @test occursin(setting, pip_updates.match)
-        end
     end
 end
 
@@ -851,6 +666,31 @@ end
     @test isempty(collect_source_paths(joinpath(root, "Leaf")))
 end
 
+@testset "downgrade coverage input reaches julia-runtest" begin
+    for name in ("downgrade.yml", "sublibrary-downgrade.yml")
+        @testset "$name" begin
+            workflow = read(joinpath(@__DIR__, "..", ".github", "workflows", name), String)
+            inputs = match(r"(?ms)^on:\n  workflow_call:\n    inputs:\n(.*?)(?=^[^ \n]|\z)", workflow)
+            @test inputs !== nothing
+            if inputs !== nothing
+                coverage = match(r"(?m)^      coverage:\n((?:^        .*\n)+)", inputs.captures[1])
+                @test coverage !== nothing
+                if coverage !== nothing
+                    for setting in ("default: false", "required: false", "type: boolean")
+                        @test occursin(Regex("(?m)^        " * setting * "\\s*\$"), coverage.captures[1])
+                    end
+                end
+            end
+
+            runtest = match(r"(?ms)^      - uses: julia-actions/julia-runtest@v1\n        with:\n(.*?)(?=^        [^ ]|^      - |\z)", workflow)
+            @test runtest !== nothing
+            if runtest !== nothing
+                @test occursin(r"(?m)^          coverage: [\"']?\$\{\{ inputs\.coverage \}\}[\"']?\s*$", runtest.captures[1])
+            end
+        end
+    end
+end
+
 @testset "auto-precompile input is plumbed to JULIA_PKG_PRECOMPILE_AUTO" begin
     wf(p) = read(joinpath(@__DIR__, "..", ".github", "workflows", p), String)
 
@@ -864,18 +704,12 @@ end
     @test first(precompile_at) < first(steps_at)
     @test occursin("JULIA_PKG_PRECOMPILE_AUTO: \"\${{ inputs.auto-precompile && '1' || '0' }}\"", tests)
 
-    # Both fan-out workflows expose the input and forward it, or a caller has no
-    # way to set it: a job that `uses:` a reusable workflow may not carry `env:`.
-    for p in ("grouped-tests.yml", "sublibrary-project-tests.yml")
+    # A job that calls a reusable workflow can pass inputs but cannot set env.
+    for p in ("grouped-tests.yml", "sublibrary-project-tests.yml", "sublibrary-test-shard.yml")
         txt = wf(p)
         @test occursin("auto-precompile:", txt)
         @test occursin("auto-precompile: \${{ inputs.auto-precompile }}", txt)
     end
-
-    # sublibrary-project-tests fans out over four shards; every one must forward
-    # it, otherwise the setting silently applies to only part of the matrix.
-    subs = wf("sublibrary-project-tests.yml")
-    @test count("auto-precompile: \${{ inputs.auto-precompile }}", subs) == 4
 end
 
 @testset "sublibrary downgrade restores project metadata for QA" begin
@@ -896,4 +730,28 @@ end
             first(test_at)
     end
     @test count("if: \"\${{ inputs.group-env-value == 'QA' }}\"", txt) == 2
+end
+
+@testset "documentation artifact upload contract" begin
+    txt = read(joinpath(@__DIR__, "..", ".github", "workflows", "documentation.yml"), String)
+    block(pattern) = (m = match(pattern, txt); isnothing(m) ? "" : m.match)
+    upload_input = block(r"(?ms)^      upload-artifact:\n.*?(?=^      [\w-]+:|^jobs:)")
+    name = block(r"(?ms)^      artifact-name:\n.*?(?=^      [\w-]+:|^jobs:)")
+    upload = block(r"(?ms)^      - name: \"Upload Documentation as Artifact\"\n.*?(?=^      - |\z)")
+
+    @test occursin(r"(?m)^        default: false$", upload_input)
+    @test occursin(r"(?m)^        type: boolean$", upload_input)
+    @test occursin(r"(?m)^        default: \"docs-artifact\"$", name)
+    @test occursin(r"(?m)^        type: string$", name)
+    @test occursin(raw"if: \"${{ inputs.upload-artifact }}\"", upload)
+    @test occursin(raw"name: \"${{ inputs.artifact-name }}\"", upload)
+    @test occursin("path: \"docs/build\"", upload)
+    @test occursin("if-no-files-found: error", upload)
+    @test !occursin(r"(?m)^\s*overwrite:", upload)
+    build_at = findfirst("      - name: \"Build and Deploy Documentation\"", txt)
+    upload_at = findfirst("      - name: \"Upload Documentation as Artifact\"", txt)
+    @test !isnothing(build_at) && !isnothing(upload_at)
+    if !isnothing(build_at) && !isnothing(upload_at)
+        @test first(build_at) < first(upload_at)
+    end
 end

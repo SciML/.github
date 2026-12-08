@@ -184,6 +184,20 @@ jobs:
           project_file="${{ matrix.project }}/Project.toml"
           mkdir -p "$save_dir"
           cp --parents "$project_file" "$save_dir"
+      - name: "Route the Resolver.jl clone"
+        shell: bash
+        run: |
+          # julia-downgrade-compat@v2 clones this transferred repository. A runner
+          # rewrite for it (e.g. a mirror) wins; env Git config is appended to.
+          legacy="https://github.com/StefanKarpinski/Resolver.jl.git"
+          if [ "$(cd "$RUNNER_TEMP" && git ls-remote --get-url "$legacy")" = "$legacy" ]; then
+              n="${GIT_CONFIG_COUNT:-0}"
+              {
+                  echo "GIT_CONFIG_COUNT=$((n + 1))"
+                  echo "GIT_CONFIG_KEY_$n=url.https://github.com/JuliaLang/Resolver.jl.git.insteadOf"
+                  echo "GIT_CONFIG_VALUE_$n=$legacy"
+              } >> "$GITHUB_ENV"
+          fi
       - uses: julia-actions/julia-downgrade-compat@v2
         with:
           projects: ${{ matrix.project }}

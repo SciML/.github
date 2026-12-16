@@ -466,6 +466,21 @@ end
     @test startswith(strip(out), "[") && endswith(strip(out), "]")
 end
 
+# No SciML repo installs a package from the Microsoft source that GitHub's runner
+# images configure, and `apt-get update` fails when any one source is unreachable.
+@testset "apt-get update runs without the Microsoft source" begin
+    workflows = joinpath(@__DIR__, "..", ".github", "workflows")
+    updates = 0
+    for file in readdir(workflows; join = true)
+        lines = strip.(readlines(file))
+        for i in findall(==("sudo apt-get update"), lines)
+            updates += 1
+            @test lines[i - 1] == "sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*"
+        end
+    end
+    @test updates == 4
+end
+
 # The "force GitHub-hosted only for apt-packages/container legs" routing lives
 # in the reusable workflows' job-level `runs-on` expression, not in the matrix
 # script. The expression is a GitHub Actions ternary of the form

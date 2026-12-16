@@ -173,6 +173,8 @@ jobs:
         if: "${{ (inputs.julia-arch == 'x86' || inputs.julia-arch == 'i686') && runner.os == 'Linux' && inputs.container == '' }}"
         run: |
           sudo dpkg --add-architecture i386
+          # An unreachable Microsoft source on the runner image fails `apt-get update`.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libc6:i386 libstdc++6:i386 libgcc-s1:i386 libatomic1:i386
@@ -249,6 +251,8 @@ jobs:
       - name: "Install system packages"
         if: "${{ inputs.apt-packages != '' && runner.os == 'Linux' && steps.prerelease-gate.outputs.run != 'false' }}"
         run: |
+          # An unreachable Microsoft source on the runner image fails `apt-get update`.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y ${{ inputs.apt-packages }}
 

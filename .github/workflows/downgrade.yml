@@ -168,6 +168,8 @@ jobs:
       - name: "Install system packages"
         if: "${{ inputs.apt-packages != '' && runner.os == 'Linux' }}"
         run: |
+          # An unreachable Microsoft source on the runner image fails `apt-get update`.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y ${{ inputs.apt-packages }}
 

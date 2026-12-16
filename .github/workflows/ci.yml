@@ -62,3 +62,5 @@ jobs:
         run: ruby test/test_dependabot.rb
       - name: "Run sublibrary shard tests"
         run: ruby test/test_sublibrary_shards.rb
+      - name: "Run downgrade resolver tests"
+        run: ruby test/test_downgrade_resolver.rb

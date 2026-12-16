@@ -121,6 +121,11 @@ on:
         default: "v1"
         required: false
         type: string
+      repository:
+        description: "Repository to test, as owner/name (empty = the repository whose workflow runs)"
+        default: ""
+        required: false
+        type: string
 
 jobs:
   tests:
@@ -143,6 +148,8 @@ jobs:
       JULIA_PKG_PRECOMPILE_AUTO: "${{ inputs.auto-precompile && '1' || '0' }}"
     steps:
       - uses: actions/checkout@v7
+        with:
+          repository: "${{ inputs.repository || github.repository }}"
 
       - name: "Configure PoCL workers for 32-bit Linux"
         if: >-

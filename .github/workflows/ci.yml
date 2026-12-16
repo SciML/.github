@@ -62,3 +62,5 @@ jobs:
         run: ruby test/test_dependabot.rb
       - name: "Run sublibrary shard tests"
         run: ruby test/test_sublibrary_shards.rb
+      - name: "Run retest matrix tests"
+        run: python3 -m unittest discover -s test -p 'test_retest_matrix.py' -v

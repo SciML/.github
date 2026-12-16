@@ -1,0 +1,76 @@
+name: "Retest default branches"
+
+# Runs the declared test groups of any SciML repositories on the current head of
+# their default branch, with freshly resolved dependencies. A repository without
+# recent pushes has no other way to show whether newer dependencies broke it:
+# most callers have no `workflow_dispatch` trigger, and GitHub refuses to re-run
+# a run older than 30 days.
+#
+# The matrix is the one the repository's own CI uses: test/test_groups.toml plus
+# the options its workflow passes to grouped-tests.yml (scripts/retest_matrix.py).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repositories:
+        description: "Space-separated SciML repository names, e.g. 'MuladdMacro.jl RootedTrees.jl' (about 8 per run)"
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/retest.yml"
+      - ".github/workflows/tests.yml"
+      - "scripts/retest_matrix.py"
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    # A GitHub-hosted runner: the matrix script needs PyYAML, which that image has.
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.compute.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - name: "Compute the test matrix of each repository"
+        id: compute
+        env:
+          REPOSITORIES: ${{ inputs.repositories || 'MuladdMacro.jl' }}
+        run: |
+          read -ra repositories <<< "$REPOSITORIES"
+          matrix=$(python3 scripts/retest_matrix.py "${repositories[@]}")
+          echo "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: detect
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        include: ${{ fromJson(needs.detect.outputs.matrix) }}
+    name: "${{ matrix.repository }} ${{ matrix.group }} (julia ${{ matrix.version }}, ${{ join(matrix.runner, ' ') }}${{ matrix.arch != '' && format(', {0}', matrix.arch) || '' }})"
+    uses: ./.github/workflows/tests.yml
+    with:
+      repository: "SciML/${{ matrix.repository }}"
+      project: "."
+      group: "${{ matrix.group }}"
+      group-env-name: "${{ matrix.options.group-env-name }}"
+      julia-version: "${{ matrix.version }}"
+      julia-arch: "${{ matrix.arch }}"
+      runner: ${{ toJson(matrix.runner) }}
+      timeout-minutes: ${{ matrix.timeout }}
+      num-threads: "${{ matrix.num_threads }}"
+      continue-on-error: ${{ matrix.continue_on_error }}
+      check-bounds: "${{ matrix.options.check-bounds }}"
+      allow-reresolve: ${{ matrix.options.allow-reresolve }}
+      linux-x86-pocl-workers: ${{ matrix.options.linux-x86-pocl-workers }}
+      apt-packages: "${{ matrix.options.apt-packages }}"
+      container: "${{ matrix.options.container }}"
+      auto-precompile: ${{ matrix.options.auto-precompile }}
+      # Codecov would file the report under this repository.
+      coverage: false

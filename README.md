@@ -29,6 +29,7 @@ Two things live here:
     [`tagbot.yml`](#tagbotyml) · [`monorepo-tagbot.yml`](#monorepo-tagbotyml) ·
     [`dependabot-automerge.yml`](#dependabot-automergeyml) ·
     [`docs-preview-cleanup.yml`](#docs-preview-cleanupyml) ·
+    [`retest.yml`](#retestyml) ·
     [`major-version-tag.yml`](#major-version-tagyml)
 - [Monorepos: sublibrary CI](#monorepos-sublibrary-ci)
   - [Monorepo structure](#monorepo-structure) — full layout spec in [Monorepo.md](Monorepo.md)
@@ -162,6 +163,7 @@ tested via `project: lib/X` without a hand-written develop step.
 | `allow-reresolve` | boolean | `true` | `julia-runtest` `allow_reresolve`. |
 | `julia-runtest-depwarn` | string | `"yes"` | `--depwarn` flag value. |
 | `continue-on-error` | boolean | — | Don't fail the run if the job fails (also auto-true on `nightly`). |
+| `repository` | string | `""` | Repository to test, as `owner/name`. Empty = the calling repository. |
 
 ```yaml
 jobs:
@@ -548,6 +550,21 @@ jobs:
     uses: "SciML/.github/.github/workflows/docs-preview-cleanup.yml@v1"
     secrets: "inherit"
 ```
+
+### `retest.yml`
+
+Tests the current default branch of any SciML repositories with freshly resolved
+dependencies, on the matrix their own CI declares. Use it for repositories
+without recent pushes: GitHub refuses to re-run a run older than 30 days, and
+most callers have no `workflow_dispatch` trigger. It is not a reusable workflow;
+start it from this repository, with about 8 repositories per run:
+
+```bash
+gh workflow run retest.yml -R SciML/.github -f repositories="MuladdMacro.jl RootedTrees.jl"
+```
+
+A repository that does not call `grouped-tests.yml` runs its whole suite on
+`["lts", "1", "pre"]`.
 
 ### `major-version-tag.yml`
 

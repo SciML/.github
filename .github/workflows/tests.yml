@@ -182,9 +182,21 @@ jobs:
           sudo dpkg --add-architecture i386
           # An unreachable Microsoft source on the runner image fails `apt-get update`.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libc6:i386 libstdc++6:i386 libgcc-s1:i386 libatomic1:i386
+          # security.ubuntu.com is sometimes reachable only over IPv4. Apt prefers
+          # AAAA records and then dies with "network is unreachable" (connect 101)
+          # before Julia starts. CommonSolve.jl's scheduled x86 leg hit this on
+          # 2026-12-17. Force IPv4 and retry the update+install together.
+          apt_ipv4() { sudo apt-get -o Acquire::ForceIPv4=true "$@"; }
+          for attempt in 1 2 3; do
+            if apt_ipv4 update && apt_ipv4 install -y --no-install-recommends \
+              libc6:i386 libstdc++6:i386 libgcc-s1:i386 libatomic1:i386; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
 
       - name: "Setup Julia ${{ inputs.julia-version }}"
         uses: julia-actions/setup-julia@v3
@@ -260,8 +272,17 @@ jobs:
         run: |
           # An unreachable Microsoft source on the runner image fails `apt-get update`.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
-          sudo apt-get update
-          sudo apt-get install -y ${{ inputs.apt-packages }}
+          # Force IPv4: security.ubuntu.com's AAAA records are sometimes unreachable.
+          apt_ipv4() { sudo apt-get -o Acquire::ForceIPv4=true "$@"; }
+          for attempt in 1 2 3; do
+            if apt_ipv4 update && apt_ipv4 install -y ${{ inputs.apt-packages }}; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
 
       - uses: julia-actions/julia-buildpkg@v1
         if: "${{ inputs.buildpkg && steps.prerelease-gate.outputs.run != 'false' }}"

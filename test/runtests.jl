@@ -470,13 +470,21 @@ end
 # images configure, and `apt-get update` fails when any one source is unreachable.
 @testset "apt-get update runs without the Microsoft source" begin
     workflows = joinpath(@__DIR__, "..", ".github", "workflows")
+    # The plain call and the IPv4-forcing helper (`apt_ipv4 update`) both count;
+    # comments and install lines that merely mention apt-get do not.
+    is_update(line) =
+        line == "sudo apt-get update" || occursin(r"^(?:if )?apt_ipv4 update\b", line)
     updates = 0
     for file in readdir(workflows; join = true)
         lines = strip.(readlines(file))
-        for i in findall(==("sudo apt-get update"), lines)
-            updates += 1
-            @test lines[i - 1] == "sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*"
+        removes = findall(==("sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*"), lines)
+        calls = findall(is_update, lines)
+        updates += length(calls)
+        for i in calls
+            @test any(r -> r < i, removes)
         end
+        # Each apt step removes the Microsoft source exactly once.
+        @test length(calls) == length(removes)
     end
     @test updates == 4
 end

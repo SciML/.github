@@ -42,6 +42,8 @@ jobs:
         with:
           version: "1"
       - uses: julia-actions/cache@v3
+        # `ubuntu-latest` can land on a self-hosted runner; see downstream.yml.
+        if: "${{ runner.environment == 'github-hosted' }}"
       - name: "Run detection-script tests"
         run: julia --color=yes test/runtests.jl
 

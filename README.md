@@ -205,7 +205,8 @@ catching breakage you'd otherwise only find after release.
 | `julia-version` | string | `"1"` | Julia version. |
 | `julia-arch` | string | runner arch | Architecture. |
 | `self-hosted` / `os` | | `false` / `ubuntu-latest` | Runner selection. |
-| `cache` / `buildpkg` / `coverage` | boolean | `true` | As in `tests.yml`. |
+| `cache` | boolean | `false` | Use `julia-actions/cache`. GitHub-hosted runners only. |
+| `buildpkg` / `coverage` | boolean | `true` | As in `tests.yml`. |
 | `julia-runtest-depwarn` | string | `"error"` | `--depwarn` flag value. |
 | `continue-on-error` | boolean | — | Don't fail the run if the job fails. |
 
@@ -298,7 +299,7 @@ documentation (and runs doctests, with coverage).
 | `github-token` | string | — | GitHub token for deploy auth. |
 | `debug-documenter` | boolean | `false` | Set `JULIA_DEBUG=Documenter`. |
 | `self-hosted` / `os` | | `false` / `ubuntu-latest` | Runner selection. |
-| `cache` | boolean | `true` | Use the Julia cache. |
+| `cache` | boolean | `false` | Use `julia-actions/cache`. GitHub-hosted runners only. |
 | `coverage` | boolean | `true` | Collect doctest coverage. |
 | `coverage-directories` | string | `"src,ext"` | Coverage dirs. |
 | `continue-on-error` | boolean | — | Don't fail the run if the job fails. |

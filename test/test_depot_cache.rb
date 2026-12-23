@@ -47,6 +47,19 @@ class DepotCacheTest < Minitest::Test
     assert_equal STEPS.last, step("Save the Julia depot")
   end
 
+  def test_julia_actions_cache_only_runs_on_github_hosted_runners
+    found = Dir[File.join(__dir__, "../.github/workflows/*.yml")].flat_map do |path|
+      YAML.safe_load(File.read(path)).fetch("jobs").values.flat_map { |job| Array(job["steps"]) }
+        .select { |s| s["uses"]&.start_with?("julia-actions/cache@") }
+        .map { |s| [File.basename(path), s["if"].to_s] }
+    end
+    refute_empty found
+    found.each do |file, condition|
+      assert_includes condition, "runner.environment == 'github-hosted'", "#{file} would cache over the WAN"
+      refute_includes condition, "||", file
+    end
+  end
+
   GITHUB_CACHE = "https://results-receiver.actions.githubusercontent.com/"
 
   # Runs the key step's script; returns its GITHUB_OUTPUT, or nil without a cache key.

@@ -1,6 +1,8 @@
+require "date"
 require "minitest/autorun"
 require "open3"
 require "tempfile"
+require "time"
 require "yaml"
 
 class DepotCacheTest < Minitest::Test
@@ -29,6 +31,10 @@ class DepotCacheTest < Minitest::Test
     assert_includes condition, "github.event_name == 'push'"
     assert_includes condition, "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
     refute_includes condition, "||"
+    # The key step drops the fallback to older weeks on exactly the runs that save.
+    saves_env = step("Compute the depot cache key")["env"]["CACHE_SAVES"].squeeze(" ")
+    refute_includes saves_env, "||"
+    assert_includes condition.squeeze(" "), saves_env.delete_prefix("${{ ").delete_suffix(" }}")
   end
 
   def test_restore_and_save_use_the_same_paths_and_key
@@ -43,8 +49,8 @@ class DepotCacheTest < Minitest::Test
 
   GITHUB_CACHE = "https://results-receiver.actions.githubusercontent.com/"
 
-  # Runs the key step's script; true if it produced a cache key.
-  def caches?(environment, results_url, repository)
+  # Runs the key step's script; returns its GITHUB_OUTPUT, or nil without a cache key.
+  def key_outputs(environment, results_url, repository, saves: false)
     julia = ENV.fetch("PATH").split(":").map { |d| File.join(d, "julia") }.find { |f| File.executable?(f) }
     skip "julia is not installed" unless julia
     Tempfile.create("script") do |script|
@@ -55,17 +61,42 @@ class DepotCacheTest < Minitest::Test
           env = {
             "RUNNER_ENVIRONMENT" => environment, "ACTIONS_RESULTS_URL" => results_url,
             "GITHUB_REPOSITORY" => repository, "RUNNER_OS" => "Linux", "GITHUB_SHA" => "abc",
-            "CACHE_JOB" => "x", "GITHUB_OUTPUT" => output.path, "GITHUB_ENV" => env_file.path
+            "CACHE_JOB" => "x", "CACHE_SAVES" => saves.to_s, "GITHUB_OUTPUT" => output.path, "GITHUB_ENV" => env_file.path
           }
           out, status = Open3.capture2e(env, julia, "--startup-file=no", script.path)
           assert status.success?, out
           keyed = File.read(output.path).include?("key=sciml-depot-v1;")
           assert_equal !keyed, out.include?("::notice"), "a skipped cache must say so"
           assert_empty File.read(env_file.path) unless keyed
-          return keyed
+          return keyed ? File.read(output.path) : nil
         end
       end
     end
+  end
+
+  def caches?(*args)
+    !key_outputs(*args).nil?
+  end
+
+  def restore_keys(outputs)
+    outputs[/^restore-keys<<EOF\n(.*?)^EOF$/m, 1].lines(chomp: true)
+  end
+
+  def test_saving_runs_start_empty_each_week
+    before = Time.now.utc.to_date
+    saving = key_outputs("github-hosted", GITHUB_CACHE, "SciML/A.jl", saves: true)
+    other = key_outputs("github-hosted", GITHUB_CACHE, "SciML/A.jl")
+    mondays = [before, Time.now.utc.to_date].map { |d| (d - (d.cwday - 1)).iso8601 }
+
+    key = saving[/^key=(.*)$/, 1]
+    week = key.delete_suffix("abc")
+    assert(mondays.any? { |monday| week.end_with?(";x;#{monday};") }, key)
+    assert_equal [week], restore_keys(saving), "a saving run must not carry over an older week"
+
+    assert_equal 2, restore_keys(other).size
+    current, fallback = restore_keys(other)
+    assert(mondays.any? { |monday| current == "#{fallback}#{monday};" })
+    assert fallback.end_with?(";x;")
   end
 
   def test_self_hosted_runners_do_not_restore_from_github

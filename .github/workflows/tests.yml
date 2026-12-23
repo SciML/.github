@@ -237,7 +237,12 @@ jobs:
         env:
           # Everything that gives a job a different set of packages or precompile files.
           CACHE_JOB: "${{ inputs.repository || github.repository }};${{ inputs.project }};${{ inputs.group }};bounds=${{ inputs.check-bounds }};cov=${{ inputs.coverage }}"
+          # Whether this run may save. "Save the Julia depot" must use the same condition.
+          CACHE_SAVES: >-
+            ${{ github.event_name == 'push' &&
+                github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
+          using Dates
           # The self-hosted runners share one 1 Gbps internet link, which restores
           # from GitHub's cache would saturate. There, cache only if the runner points
           # at an in-cluster cache server, or in the one repository trialling this.
@@ -254,9 +259,16 @@ jobs:
           # actions/cache rejects commas in keys.
           job = replace(ENV["CACHE_JOB"], r"[,\s]+" => "_")
           prefix = "sciml-depot-v1;$(ENV["RUNNER_OS"]);$(Sys.ARCH);$VERSION;$job;"
+          # Nothing removes outdated packages from the depot, so runs that save start from
+          # an empty one each week (named by its Monday, UTC). Other runs may fall back to
+          # the latest entry from an earlier week.
+          week = "$prefix$(Dates.firstdayofweek(Date(now(UTC))));"
+          restore_keys = ENV["CACHE_SAVES"] == "true" ? [week] : [week, prefix]
           open(ENV["GITHUB_OUTPUT"], "a") do io
-              println(io, "prefix=", prefix)
-              println(io, "key=", prefix, ENV["GITHUB_SHA"])
+              println(io, "key=", week, ENV["GITHUB_SHA"])
+              println(io, "restore-keys<<EOF")
+              foreach(k -> println(io, k), restore_keys)
+              println(io, "EOF")
               println(io, "paths<<EOF")
               for dir in ("artifacts", "packages", "compiled", "scratchspaces")
                   println(io, joinpath(depot, dir))
@@ -278,7 +290,7 @@ jobs:
         with:
           path: "${{ steps.depot-key.outputs.paths }}"
           key: "${{ steps.depot-key.outputs.key }}"
-          restore-keys: "${{ steps.depot-key.outputs.prefix }}"
+          restore-keys: "${{ steps.depot-key.outputs.restore-keys }}"
 
       - name: "Checkout SciML/.github for the develop-sources helper"
         if: "${{ inputs.buildpkg && inputs.project != '@.' && steps.prerelease-gate.outputs.run != 'false' }}"

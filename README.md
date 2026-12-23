@@ -155,7 +155,7 @@ tested via `project: lib/X` without a hand-written develop step.
 | `runner` | string | `""` | JSON-encoded `runs-on` (string or label array, e.g. `'["self-hosted","Linux","X64","gpu"]'`). When non-empty, overrides `self-hosted`/`os`. |
 | `container` | string | `""` | Docker container image to run the job in (e.g. `cmhyett/julia-fenics:latest` for Python-stack packages). Empty = no container. |
 | `timeout-minutes` | number | `360` | Job timeout. |
-| `cache` | boolean | `true` | Use `julia-actions/cache`. |
+| `cache` | boolean | `false` | Restore the Julia depot (packages, artifacts, precompile files) on every run and save it only from pushes to the default branch. Works on ephemeral self-hosted runners. Ignored on `nightly`. |
 | `buildpkg` | boolean | `true` | Run `julia-actions/julia-buildpkg`. |
 | `coverage` | boolean | `true` | Collect coverage and upload to Codecov. |
 | `coverage-directories` | string | `"src,ext"` | Comma-separated dirs `julia-processcoverage` scans (e.g. `lib/X/src,lib/X/ext`). |

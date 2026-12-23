@@ -13,6 +13,11 @@ name: "Reusable Dependabot Auto-merge Workflow"
 # times out, the PR is left for a human with an explanatory comment (the job
 # still succeeds — holding is a valid outcome).
 #
+# A job ends after 6 hours: always on GitHub-hosted runners, by default on
+# self-hosted ones. CI can stay queued for longer, so a job that is still
+# waiting after 5.5 hours hands over to the next `automerge-N` job, which runs
+# the same steps. The other jobs are skipped.
+#
 # The pull_request caller must grant contents and pull-requests write access
 # plus checks and statuses read access in both public and private repositories.
 
@@ -35,8 +40,8 @@ on:
         required: false
         type: string
       wait-timeout-minutes:
-        description: "Maximum minutes to wait for all checks to complete before holding the PR for a human. The job exits as soon as checks finish (it does NOT sleep the full window); this is only the give-up cap for stuck/stalled CI, so it's set generously for heavy suites."
-        default: 720
+        description: "Maximum minutes to wait for all checks to complete before holding the PR for a human. The job exits as soon as checks finish (it does NOT sleep the full window); this is only the give-up cap for stuck/stalled CI, so it's set generously for heavy suites. The five chained jobs cover 1650 minutes, so a larger value counts as 1650."
+        default: 1440
         required: false
         type: number
 
@@ -44,18 +49,21 @@ jobs:
   automerge:
     if: github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    permissions:
+    permissions: &permissions
       contents: write
       pull-requests: write
       checks: read
       statuses: read
-    steps:
+    outputs: &outputs
+      waiting-since: "${{ steps.gate.outputs.waiting-since }}"
+    steps: &steps
       - name: "Fetch Dependabot metadata"
         id: meta
         uses: dependabot/fetch-metadata@v3
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
       - name: "Wait for ALL checks, merge only if all pass"
+        id: gate
         if: >-
           contains(inputs.update-types, steps.meta.outputs.update-type) &&
           (inputs.ecosystems == '' || contains(inputs.ecosystems, steps.meta.outputs.package-ecosystem))
@@ -65,25 +73,31 @@ jobs:
           MERGE_METHOD: "${{ inputs.merge-method }}"
           REPO: "${{ github.repository }}"
           RUN_ID: "${{ github.run_id }}"
+          SHA: "${{ github.event.pull_request.head.sha }}"
           TIMEOUT_MIN: "${{ inputs.wait-timeout-minutes }}"
         run: |
           set -euo pipefail
-          SHA=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
           SELF="/runs/${RUN_ID}/"      # exclude THIS workflow run's own check-run(s)
           GRACE=120                    # min seconds to let checks appear before "no checks" verdict
+          JOB_LIMIT=$(( 330 * 60 ))    # hand over before the 6-hour job limit
           TIMEOUT=$(( TIMEOUT_MIN * 60 ))
-          START=$(date +%s)
+          MAX=$(( 5 * JOB_LIMIT ))     # what the five chained jobs cover
+          if [ "$TIMEOUT" -gt "$MAX" ]; then TIMEOUT=$MAX; fi
+          JOB_START=$(date +%s)
+          START=${WAITING_SINCE:-$JOB_START}
           echo "Gating auto-merge on ALL checks for ${REPO}@${SHA} (timeout ${TIMEOUT_MIN}m)."
 
           hold() { echo "HELD: $1"; gh pr comment "$PR_URL" --body "$1" || true; exit 0; }
 
           while true; do
-            ELAPSED=$(( $(date +%s) - START ))
+            NOW=$(date +%s)
+            ELAPSED=$(( NOW - START ))
 
+            # A failed lookup counts as a pending check.
             CR=$(gh api "repos/${REPO}/commits/${SHA}/check-runs?per_page=100" --paginate \
                   --jq ".check_runs[] | select((.details_url // \"\") | contains(\"${SELF}\") | not) | \"\(.status)=\(.conclusion // \"\")\"" \
-                  2>/dev/null || echo "")
-            ST_COUNT=$(gh api "repos/${REPO}/commits/${SHA}/status" --jq '.total_count' 2>/dev/null || echo 0)
+                  2>/dev/null || echo "lookup-failed=")
+            ST_COUNT=$(gh api "repos/${REPO}/commits/${SHA}/status" --jq '.total_count' 2>/dev/null || echo 1)
             ST_STATE=$(gh api "repos/${REPO}/commits/${SHA}/status" --jq '.state' 2>/dev/null || echo "pending")
 
             TOTAL=0; PENDING=0; FAILED=0
@@ -118,7 +132,7 @@ jobs:
             if [ "$PENDING" -eq 0 ]; then
               if [ "$FAILED" -eq 0 ]; then
                 echo "All ${TOTAL} checks passed — merging."
-                if gh pr merge "--${MERGE_METHOD}" "$PR_URL"; then
+                if gh pr merge "--${MERGE_METHOD}" --match-head-commit "$SHA" "$PR_URL"; then
                   exit 0
                 fi
                 hold "🟡 Auto-merge held: all checks passed but the merge was rejected (e.g. branch protection / out-of-date branch). It will retry on the next update, or a maintainer can merge."
@@ -128,7 +142,52 @@ jobs:
             fi
 
             if [ "$ELAPSED" -ge "$TIMEOUT" ]; then
-              hold "🟡 Auto-merge held: timed out after ${TIMEOUT_MIN}m waiting for ${PENDING} check(s) to finish. A maintainer can merge once CI completes, or re-run this workflow."
+              hold "🟡 Auto-merge held: timed out after $(( ELAPSED / 60 ))m waiting for ${PENDING} check(s) to finish. A maintainer can merge once CI completes, or re-run this workflow."
+            fi
+            if [ $(( NOW - JOB_START )) -ge "$JOB_LIMIT" ]; then
+              echo "Still waiting for ${PENDING} check(s); the next job continues."
+              echo "waiting-since=${START}" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
             sleep 30
           done
+
+  automerge-2:
+    needs: automerge
+    if: needs.automerge.outputs.waiting-since != ''
+    env:
+      WAITING_SINCE: "${{ needs.automerge.outputs.waiting-since }}"
+    runs-on: ubuntu-latest
+    permissions: *permissions
+    outputs: *outputs
+    steps: *steps
+
+  automerge-3:
+    needs: automerge-2
+    if: needs.automerge-2.outputs.waiting-since != ''
+    env:
+      WAITING_SINCE: "${{ needs.automerge-2.outputs.waiting-since }}"
+    runs-on: ubuntu-latest
+    permissions: *permissions
+    outputs: *outputs
+    steps: *steps
+
+  automerge-4:
+    needs: automerge-3
+    if: needs.automerge-3.outputs.waiting-since != ''
+    env:
+      WAITING_SINCE: "${{ needs.automerge-3.outputs.waiting-since }}"
+    runs-on: ubuntu-latest
+    permissions: *permissions
+    outputs: *outputs
+    steps: *steps
+
+  automerge-5:
+    needs: automerge-4
+    if: needs.automerge-4.outputs.waiting-since != ''
+    env:
+      WAITING_SINCE: "${{ needs.automerge-4.outputs.waiting-since }}"
+    runs-on: ubuntu-latest
+    permissions: *permissions
+    outputs: *outputs
+    steps: *steps

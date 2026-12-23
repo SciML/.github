@@ -483,9 +483,11 @@ jobs:
 
 ### `dependabot-automerge.yml`
 
-Auto-approves Dependabot PRs matching the configured update types / ecosystems,
-then merges **only after every status check on the PR head has completed _and_
-passed** — not just the checks branch protection happens to mark *required*.
+Merges Dependabot PRs matching the configured update types / ecosystems, but
+**only after every status check on the PR head has completed _and_ passed** — not
+just the checks branch protection happens to mark *required*. It does not approve
+the PR, so a repository that requires an approving review holds it for a
+maintainer.
 
 This is deliberately stricter than a bare `gh pr merge --auto`. Native
 auto-merge waits only on *required* checks and merges immediately if a repo has

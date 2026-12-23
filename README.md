@@ -876,6 +876,8 @@ jobs:
 - **No `CompatHelper.yml`.** `[compat]` bumps come from Dependabot's Julia
   ecosystem support; CompatHelper is retired in this system.
 - **Coverage:** add `CODECOV_TOKEN` (see below) and leave `coverage: true`.
+  Each upload carries a Codecov flag named after its test group (`lib/<name>` groups
+  get `<name>-<group>`), so carryforward flags can fill in groups that did not run.
 - **Formatting:** prefer `runic.yml`.
 
 ---

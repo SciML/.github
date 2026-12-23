@@ -322,6 +322,7 @@ jobs:
         shell: bash
         env:
           COVERAGE_DIRECTORIES: "${{ inputs.coverage-directories }}"
+          TEST_GROUP: "${{ inputs.group }}"
         run: |
           existing=""
           IFS=',' read -ra requested <<< "$COVERAGE_DIRECTORIES"
@@ -334,6 +335,20 @@ jobs:
           done
           echo "directories=$existing" >> "$GITHUB_OUTPUT"
 
+          # One Codecov flag per test group, so a group whose run was cancelled or
+          # is still queued keeps its last result (carryforward) instead of
+          # counting as uncovered. Codecov allows 45 characters of [A-Za-z0-9_.-].
+          flag="${TEST_GROUP:-tests}"
+          case "${requested[0]}" in
+            lib/*) sublibrary="${requested[0]#lib/}"; flag="${sublibrary%%/*}-$flag" ;;
+          esac
+          flag="${flag//[^A-Za-z0-9_.-]/-}"
+          if [ "${#flag}" -gt 45 ]; then
+            sum="$(printf '%s' "$flag" | cksum | cut -d' ' -f1)"
+            flag="${flag:0:34}-$sum"
+          fi
+          echo "flag=$flag" >> "$GITHUB_OUTPUT"
+
       - uses: julia-actions/julia-processcoverage@v1
         if: "${{ inputs.coverage && steps.coverage-dirs.outputs.directories != '' }}"
         with:
@@ -345,6 +360,7 @@ jobs:
         continue-on-error: true
         with:
           files: lcov.info
+          flags: "${{ steps.coverage-dirs.outputs.flag }}"
           token: "${{ secrets.CODECOV_TOKEN }}"
           disable_safe_directory: true
           fail_ci_if_error: false

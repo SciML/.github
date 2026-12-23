@@ -1,8 +1,7 @@
 name: "Reusable Dependabot Auto-merge Workflow"
 
-# Auto-approves Dependabot PRs that match the configured update types /
-# ecosystems, then merges ONLY after EVERY status check on the PR head has
-# completed AND passed.
+# Merges Dependabot PRs that match the configured update types / ecosystems,
+# ONLY after EVERY status check on the PR head has completed AND passed.
 #
 # Why not a bare `gh pr merge --auto`: native auto-merge only waits on the
 # checks that branch protection marks *required*, and merges immediately if
@@ -56,7 +55,7 @@ jobs:
         uses: dependabot/fetch-metadata@v3
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
-      - name: "Approve, wait for ALL checks, merge only if all pass"
+      - name: "Wait for ALL checks, merge only if all pass"
         if: >-
           contains(inputs.update-types, steps.meta.outputs.update-type) &&
           (inputs.ecosystems == '' || contains(inputs.ecosystems, steps.meta.outputs.package-ecosystem))
@@ -69,8 +68,6 @@ jobs:
           TIMEOUT_MIN: "${{ inputs.wait-timeout-minutes }}"
         run: |
           set -euo pipefail
-          gh pr review --approve "$PR_URL"
-
           SHA=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
           SELF="/runs/${RUN_ID}/"      # exclude THIS workflow run's own check-run(s)
           GRACE=120                    # min seconds to let checks appear before "no checks" verdict

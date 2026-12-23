@@ -60,6 +60,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: "Run Dependabot YAML tests"
         run: ruby test/test_dependabot.rb
+      - name: "Run Dependabot auto-merge tests"
+        run: ruby test/test_dependabot_automerge.rb
       - name: "Run sublibrary shard tests"
         run: ruby test/test_sublibrary_shards.rb
       - name: "Run downgrade workflow tests"

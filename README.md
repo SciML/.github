@@ -499,6 +499,11 @@ out, the PR is left for a human with an explanatory comment (the job still
 succeeds — holding is a valid outcome, not a failure). No repo-level "auto-merge
 enabled" setting is required.
 
+GitHub ends a job after 6 hours (by default also on self-hosted runners), and CI
+can stay queued for longer. A job that is still waiting after 5.5 hours
+therefore hands over to the next of five chained jobs, `automerge` to
+`automerge-5`, in the same run. The jobs that are not needed show as skipped.
+
 In both public and private repositories, grant the calling job all four
 permissions shown below. GitHub validates the reusable job's permissions before
 evaluating its Dependabot actor condition. Omitting either `checks: read` or
@@ -511,7 +516,7 @@ repository's default token scopes instead.
 | `update-types` | string | `"version-update:semver-patch,version-update:semver-minor"` | Dependabot update types to auto-merge. |
 | `ecosystems` | string | `""` | Comma-separated `package-ecosystem`s to restrict to (e.g. `github-actions`); empty = any. |
 | `merge-method` | string | `"squash"` | `squash`, `merge`, or `rebase`. |
-| `wait-timeout-minutes` | number | `720` | Max minutes to wait for all checks to finish before holding the PR for a human. The job exits as soon as checks finish — this is only the give-up cap for stuck CI, so it's generous (12h) for heavy suites. |
+| `wait-timeout-minutes` | number | `1440` | Max minutes to wait for all checks to finish before holding the PR for a human. The job exits as soon as checks finish — this is only the give-up cap for stuck CI, so it's generous (24h) for heavy suites. The five chained jobs cover 1650 minutes, so a larger value counts as 1650. |
 
 ```yaml
 # .github/workflows/DependabotAutoMerge.yml

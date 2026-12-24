@@ -66,5 +66,7 @@ jobs:
         run: ruby test/test_sublibrary_shards.rb
       - name: "Run downgrade workflow tests"
         run: ruby test/test_downgrade.rb
+      - name: "Run depot cache tests"
+        run: ruby test/test_depot_cache.rb
       - name: "Run retest matrix tests"
         run: python3 -m unittest discover -s test -p 'test_retest_matrix.py' -v

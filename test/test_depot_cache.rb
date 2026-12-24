@@ -49,7 +49,7 @@ class DepotCacheTest < Minitest::Test
 
   def test_julia_actions_cache_only_runs_on_github_hosted_runners
     found = Dir[File.join(__dir__, "../.github/workflows/*.yml")].flat_map do |path|
-      YAML.safe_load(File.read(path)).fetch("jobs").values.flat_map { |job| Array(job["steps"]) }
+      YAML.safe_load(File.read(path), aliases: true).fetch("jobs").values.flat_map { |job| Array(job["steps"]) }
         .select { |s| s["uses"]&.start_with?("julia-actions/cache@") }
         .map { |s| [File.basename(path), s["if"].to_s] }
     end

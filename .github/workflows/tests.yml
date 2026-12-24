@@ -258,7 +258,10 @@ jobs:
           depot = first(DEPOT_PATH)
           # actions/cache rejects commas in keys.
           job = replace(ENV["CACHE_JOB"], r"[,\s]+" => "_")
-          prefix = "sciml-depot-v1;$(ENV["RUNNER_OS"]);$(Sys.ARCH);$VERSION;$job;"
+          # Precompile files are built for the CPU they were made on, and another one may
+          # reject them, so each CPU has its own entries. A portable JULIA_CPU_TARGET would
+          # let CPUs share entries, but makes whatever still precompiles 23-29% slower.
+          prefix = "sciml-depot-v1;$(ENV["RUNNER_OS"]);$(Sys.ARCH);$(Sys.CPU_NAME);$VERSION;$job;"
           # Nothing removes outdated packages from the depot, so runs that save start from
           # an empty one each week (named by its Monday, UTC). Other runs may fall back to
           # the latest entry from an earlier week.
@@ -274,13 +277,6 @@ jobs:
                   println(io, joinpath(depot, dir))
               end
               println(io, "EOF")
-          end
-          # By default Julia precompiles for the CPU it runs on, and another runner's
-          # CPU may reject the result. Build for a baseline plus AVX2 instead.
-          if Sys.ARCH === :x86_64 && !haskey(ENV, "JULIA_CPU_TARGET")
-              open(ENV["GITHUB_ENV"], "a") do io
-                  println(io, "JULIA_CPU_TARGET=generic;haswell,-rdrnd,clone_all")
-              end
           end
 
       - name: "Restore the Julia depot"

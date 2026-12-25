@@ -42,6 +42,8 @@ jobs:
         with:
           version: "1"
       - uses: julia-actions/cache@v3
+        # `ubuntu-latest` can land on a self-hosted runner; see downstream.yml.
+        if: "${{ runner.environment == 'github-hosted' }}"
       - name: "Run detection-script tests"
         run: julia --color=yes test/runtests.jl
 
@@ -60,7 +62,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: "Run Dependabot YAML tests"
         run: ruby test/test_dependabot.rb
+      - name: "Run Dependabot auto-merge tests"
+        run: ruby test/test_dependabot_automerge.rb
       - name: "Run sublibrary shard tests"
         run: ruby test/test_sublibrary_shards.rb
+      - name: "Run downgrade workflow tests"
+        run: ruby test/test_downgrade.rb
       - name: "Run downgrade resolver tests"
         run: ruby test/test_downgrade_resolver.rb
+      - name: "Run depot cache tests"
+        run: ruby test/test_depot_cache.rb
+      - name: "Run retest matrix tests"
+        run: python3 -m unittest discover -s test -p 'test_retest_matrix.py' -v

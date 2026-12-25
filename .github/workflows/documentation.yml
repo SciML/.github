@@ -37,7 +37,7 @@ on:
         required: false
         type: string
       cache:
-        description: "Use the julia-actions/cache action for caching"
+        description: "Use the julia-actions/cache action for caching (GitHub-hosted runners only)"
         default: false
         required: false
         type: boolean
@@ -105,7 +105,9 @@ jobs:
           version: "${{ inputs.julia-version }}"
 
       - uses: julia-actions/cache@v3
-        if: "${{ inputs.cache }}"
+        # Self-hosted runners share one 1 Gbps internet link, and this action restores
+        # from GitHub over it and saves on every run. tests.yml has the alternative.
+        if: "${{ inputs.cache && runner.environment == 'github-hosted' }}"
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
 

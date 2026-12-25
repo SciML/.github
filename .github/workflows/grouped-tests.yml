@@ -75,7 +75,7 @@ on:
         required: false
         type: string
       cache:
-        description: "Use the julia-actions/cache action for caching"
+        description: "Cache the Julia depot between runs (see `cache` in tests.yml)"
         default: false
         required: false
         type: boolean

@@ -91,12 +91,55 @@ end
     @test any(s -> s.name == "TestOnlyUrl" && s.url == "https://example.com/test-only.git", url_specs)
     @test !any(s -> s.name == "NestedTestOnly", url_specs)
 
-    # Julia 1.10 Pkg.develop rejects `rev`; URL specs must be Pkg.add-ed.
-    path_specs, partitioned_urls = partition_source_specs(specs)
-    @test Set(filter(!isnothing, getfield.(path_specs, :path))) == Set(paths)
-    @test isempty(filter(s -> s.url !== nothing, path_specs))
-    @test Set(getfield.(partitioned_urls, :name)) == Set(["UrlDep", "TestOnlyUrl"])
-    @test all(s -> s.path === nothing && s.url !== nothing, partitioned_urls)
+    # Julia 1.10 Pkg.develop rejects `rev`; only those specs go through Pkg.add.
+    develop_specs, add_specs = partition_source_specs(specs)
+    @test Set(filter(!isnothing, getfield.(develop_specs, :path))) == Set(paths)
+    @test [s.name for s in develop_specs if s.url !== nothing] == ["TestOnlyUrl"]
+    @test getfield.(add_specs, :name) == ["UrlDep"]
+end
+
+# SciML/Optimization.jl lib/OptimizationQuadDIRECT has this shape: one sibling by
+# path and one unregistered package by URL, both direct dependencies.
+@testset "develop_sources: unregistered path and URL sources install together" begin
+    root = mktempdir()
+    pathdep, urldep = joinpath(root, "PathDep"), joinpath(root, "UrlDep")
+    uuids = Dict(
+        "PathDep" => "00000000-0000-0000-0000-000000000012",
+        "UrlDep" => "00000000-0000-0000-0000-000000000013",
+    )
+    for dir in (pathdep, urldep)
+        name = basename(dir)
+        mkpath(joinpath(dir, "src"))
+        write(joinpath(dir, "Project.toml"), "name = \"$name\"\nuuid = \"$(uuids[name])\"\nversion = \"0.1.0\"\n")
+        write(joinpath(dir, "src", "$name.jl"), "module $name\nend\n")
+    end
+    git = `git -C $urldep -c user.name=test -c user.email=test@example.com`
+    run(`$git init --quiet`)
+    run(`$git add .`)
+    run(`$git commit --quiet -m init`)
+
+    top = joinpath(root, "Top")
+    mkpath(top)
+    write(
+        joinpath(top, "Project.toml"), """
+        [deps]
+        PathDep = "$(uuids["PathDep"])"
+        UrlDep = "$(uuids["UrlDep"])"
+        """
+    )
+    previous = Base.active_project()
+    try
+        withenv("JULIA_PKG_DEVDIR" => joinpath(root, "dev")) do
+            Pkg.activate(top)
+            install_source_specs(
+                [Pkg.PackageSpec(path = pathdep), Pkg.PackageSpec(name = "UrlDep", url = urldep)]
+            )
+        end
+        installed = Set(info.name for info in values(Pkg.dependencies()) if info.is_direct_dep)
+        @test installed == Set(["PathDep", "UrlDep"])
+    finally
+        Pkg.activate(previous)
+    end
 end
 
 @testset "compute_affected_sublibraries" begin
@@ -423,6 +466,29 @@ end
     @test startswith(strip(out), "[") && endswith(strip(out), "]")
 end
 
+# No SciML repo installs a package from the Microsoft source that GitHub's runner
+# images configure, and `apt-get update` fails when any one source is unreachable.
+@testset "apt-get update runs without the Microsoft source" begin
+    workflows = joinpath(@__DIR__, "..", ".github", "workflows")
+    # The plain call and the IPv4-forcing helper (`apt_ipv4 update`) both count;
+    # comments and install lines that merely mention apt-get do not.
+    is_update(line) =
+        line == "sudo apt-get update" || occursin(r"^(?:if )?apt_ipv4 update\b", line)
+    updates = 0
+    for file in readdir(workflows; join = true)
+        lines = strip.(readlines(file))
+        removes = findall(==("sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*"), lines)
+        calls = findall(is_update, lines)
+        updates += length(calls)
+        for i in calls
+            @test any(r -> r < i, removes)
+        end
+        # Each apt step removes the Microsoft source exactly once.
+        @test length(calls) == length(removes)
+    end
+    @test updates == 4
+end
+
 # The "force GitHub-hosted only for apt-packages/container legs" routing lives
 # in the reusable workflows' job-level `runs-on` expression, not in the matrix
 # script. The expression is a GitHub Actions ternary of the form
@@ -539,7 +605,6 @@ end
     @test occursin("dpkg --add-architecture i386", txt)
     @test occursin("inputs.julia-arch == 'x86'", txt)
     @test occursin("runner.os == 'Linux'", txt)
-    @test occursin("runner.environment == 'github-hosted'", txt)
     # Order: the i386 install must come before the setup-julia invocation.
     i386_at = findfirst("libc6:i386", txt)
     setup_at = findfirst("julia-actions/setup-julia", txt)

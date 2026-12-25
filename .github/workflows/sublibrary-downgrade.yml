@@ -206,8 +206,19 @@ jobs:
       - name: "Install system packages"
         if: "${{ inputs.apt-packages != '' && runner.os == 'Linux' }}"
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ inputs.apt-packages }}
+          # An unreachable Microsoft source on the runner image fails `apt-get update`.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          # Force IPv4: security.ubuntu.com's AAAA records are sometimes unreachable.
+          apt_ipv4() { sudo apt-get -o Acquire::ForceIPv4=true "$@"; }
+          for attempt in 1 2 3; do
+            if apt_ipv4 update && apt_ipv4 install -y ${{ inputs.apt-packages }}; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
       - uses: julia-actions/julia-buildpkg@v1
         with:
           project: ${{ matrix.project }}
@@ -222,4 +233,9 @@ jobs:
         with:
           project: ${{ matrix.project }}
           allow_reresolve: false
+          # 'auto' flips to true on Dependabot/CompatHelper PRs, which demands the
+          # latest compatible versions — the exact opposite of a downgraded manifest —
+          # and fails resolution (e.g. "empty intersection between X@min and project
+          # compatibility latest"). Downgrade tests must keep the minimum versions.
+          force_latest_compatible_version: false
           coverage: ${{ inputs.coverage }}

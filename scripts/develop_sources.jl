@@ -8,12 +8,12 @@
 # registered packages. This script restores the 1.11+ behavior on 1.10 (the
 # SciML LTS). On Julia >= 1.11 it is a no-op (the table is honored natively).
 #
-# Local `path =` sources are `Pkg.develop`-ed. Git `url =` sources (with optional
-# `rev` / `subdir`) are `Pkg.add`-ed: on Julia 1.10 `Pkg.develop` rejects `rev`
-# ("rev argument not supported by `develop`; consider using `add` instead"),
-# which previously broke LTS CI for any package that temporarily pins an
-# unreleased upstream via `[sources]` URL (e.g. JumpProcesses sourcing
-# DiffEqBase from an OrdinaryDiffEq monorepo branch).
+# Local `path =` sources and git `url =` sources without a `rev` are passed to one
+# `Pkg.develop` call. Each Pkg call resolves the whole environment, so sources
+# installed one kind at a time fail with "expected package ... to be registered"
+# when the other kind holds an unregistered direct dependency. Sources with a
+# `rev` are `Pkg.add`-ed afterwards, because Julia 1.10 `Pkg.develop` rejects `rev`
+# ("rev argument not supported by `develop`; consider using `add` instead").
 #
 # The walk is transitive: a developed source dep can itself declare further
 # *runtime* [sources] that must also be developed for the environment to load.
@@ -32,9 +32,9 @@
 #   develop_sources(project_dir)
 #
 # `develop_sources` activates `project_dir`, computes the source specs via
-# `collect_source_specs`, then `Pkg.develop`s path specs and `Pkg.add`s URL
-# specs. The pure source-collection logic is split out so it can be unit-tested
-# without mutating any environment.
+# `collect_source_specs`, then installs them with `install_source_specs`. The pure
+# source-collection logic is split out so it can be unit-tested without mutating
+# any environment.
 
 using Pkg
 
@@ -124,39 +124,40 @@ function _collect_source_paths_and_specs(proj::AbstractString)
 end
 
 """
-    partition_source_specs(specs) -> (path_specs, url_specs)
+    partition_source_specs(specs) -> (develop_specs, add_specs)
 
-Split `PackageSpec`s from `collect_source_specs` into local `path` specs
-(`Pkg.develop`) and git `url` specs (`Pkg.add`, which accepts `rev`/`subdir`
-on Julia 1.10).
+Split `PackageSpec`s from `collect_source_specs` into those `Pkg.develop` accepts
+on Julia 1.10 (local `path` and git `url` without `rev`) and those that need
+`Pkg.add` (git `url` with a `rev`).
 """
 function partition_source_specs(specs)
-    path_specs = Pkg.PackageSpec[]
-    url_specs = Pkg.PackageSpec[]
-    for s in specs
-        if s.path !== nothing
-            push!(path_specs, s)
-        elseif s.url !== nothing
-            push!(url_specs, s)
-        end
-    end
-    return path_specs, url_specs
+    needs_add(s) = s.url !== nothing && s.rev !== nothing
+    return filter(!needs_add, specs), filter(needs_add, specs)
+end
+
+"""
+    install_source_specs(specs)
+
+Install `specs` into the active project: one `Pkg.develop` call for all the specs
+it accepts, then `Pkg.add` for those pinned to a `rev`.
+"""
+function install_source_specs(specs)
+    develop_specs, add_specs = partition_source_specs(specs)
+    isempty(develop_specs) || Pkg.develop(develop_specs)
+    isempty(add_specs) || Pkg.add(add_specs)
+    return nothing
 end
 
 """
     develop_sources(proj)
 
 Activate `proj` and, on Julia < 1.11, install its `[sources]` deps (see
-`collect_source_specs`): `Pkg.develop` for `path =` entries, `Pkg.add` for
-`url =` entries. No-op on Julia >= 1.11.
+`collect_source_specs` and `install_source_specs`). No-op on Julia >= 1.11.
 """
 function develop_sources(proj::AbstractString)
     Pkg.activate(proj)
     VERSION < v"1.11.0-DEV.0" || return nothing
-    path_specs, url_specs = partition_source_specs(collect_source_specs(proj))
-    isempty(path_specs) || Pkg.develop(path_specs)
-    isempty(url_specs) || Pkg.add(url_specs)
-    return nothing
+    return install_source_specs(collect_source_specs(proj))
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

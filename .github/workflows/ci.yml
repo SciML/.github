@@ -68,6 +68,8 @@ jobs:
         run: ruby test/test_sublibrary_shards.rb
       - name: "Run downgrade workflow tests"
         run: ruby test/test_downgrade.rb
+      - name: "Run downgrade resolver tests"
+        run: ruby test/test_downgrade_resolver.rb
       - name: "Run depot cache tests"
         run: ruby test/test_depot_cache.rb
       - name: "Run retest matrix tests"

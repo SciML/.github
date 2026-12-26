@@ -109,12 +109,55 @@ end
     @test any(s -> s.name == "TestOnlyUrl" && s.url == "https://example.com/test-only.git", url_specs)
     @test !any(s -> s.name == "NestedTestOnly", url_specs)
 
-    # Julia 1.10 Pkg.develop rejects `rev`; URL specs must be Pkg.add-ed.
-    path_specs, partitioned_urls = partition_source_specs(specs)
-    @test Set(filter(!isnothing, getfield.(path_specs, :path))) == Set(paths)
-    @test isempty(filter(s -> s.url !== nothing, path_specs))
-    @test Set(getfield.(partitioned_urls, :name)) == Set(["UrlDep", "TestOnlyUrl"])
-    @test all(s -> s.path === nothing && s.url !== nothing, partitioned_urls)
+    # Julia 1.10 Pkg.develop rejects `rev`; only those specs go through Pkg.add.
+    develop_specs, add_specs = partition_source_specs(specs)
+    @test Set(filter(!isnothing, getfield.(develop_specs, :path))) == Set(paths)
+    @test [s.name for s in develop_specs if s.url !== nothing] == ["TestOnlyUrl"]
+    @test getfield.(add_specs, :name) == ["UrlDep"]
+end
+
+# SciML/Optimization.jl lib/OptimizationQuadDIRECT has this shape: one sibling by
+# path and one unregistered package by URL, both direct dependencies.
+@testset "develop_sources: unregistered path and URL sources install together" begin
+    root = mktempdir()
+    pathdep, urldep = joinpath(root, "PathDep"), joinpath(root, "UrlDep")
+    uuids = Dict(
+        "PathDep" => "00000000-0000-0000-0000-000000000012",
+        "UrlDep" => "00000000-0000-0000-0000-000000000013",
+    )
+    for dir in (pathdep, urldep)
+        name = basename(dir)
+        mkpath(joinpath(dir, "src"))
+        write(joinpath(dir, "Project.toml"), "name = \"$name\"\nuuid = \"$(uuids[name])\"\nversion = \"0.1.0\"\n")
+        write(joinpath(dir, "src", "$name.jl"), "module $name\nend\n")
+    end
+    git = `git -C $urldep -c user.name=test -c user.email=test@example.com`
+    run(`$git init --quiet`)
+    run(`$git add .`)
+    run(`$git commit --quiet -m init`)
+
+    top = joinpath(root, "Top")
+    mkpath(top)
+    write(
+        joinpath(top, "Project.toml"), """
+        [deps]
+        PathDep = "$(uuids["PathDep"])"
+        UrlDep = "$(uuids["UrlDep"])"
+        """
+    )
+    previous = Base.active_project()
+    try
+        withenv("JULIA_PKG_DEVDIR" => joinpath(root, "dev")) do
+            Pkg.activate(top)
+            install_source_specs(
+                [Pkg.PackageSpec(path = pathdep), Pkg.PackageSpec(name = "UrlDep", url = urldep)]
+            )
+        end
+        installed = Set(info.name for info in values(Pkg.dependencies()) if info.is_direct_dep)
+        @test installed == Set(["PathDep", "UrlDep"])
+    finally
+        Pkg.activate(previous)
+    end
 end
 
 @testset "compute_affected_sublibraries" begin
@@ -441,6 +484,29 @@ end
     @test startswith(strip(out), "[") && endswith(strip(out), "]")
 end
 
+# No SciML repo installs a package from the Microsoft source that GitHub's runner
+# images configure, and `apt-get update` fails when any one source is unreachable.
+@testset "apt-get update runs without the Microsoft source" begin
+    workflows = joinpath(@__DIR__, "..", ".github", "workflows")
+    # The plain call and the IPv4-forcing helper (`apt_ipv4 update`) both count;
+    # comments and install lines that merely mention apt-get do not.
+    is_update(line) =
+        line == "sudo apt-get update" || occursin(r"^(?:if )?apt_ipv4 update\b", line)
+    updates = 0
+    for file in readdir(workflows; join = true)
+        lines = strip.(readlines(file))
+        removes = findall(==("sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*"), lines)
+        calls = findall(is_update, lines)
+        updates += length(calls)
+        for i in calls
+            @test any(r -> r < i, removes)
+        end
+        # Each apt step removes the Microsoft source exactly once.
+        @test length(calls) == length(removes)
+    end
+    @test updates == 4
+end
+
 # The "force GitHub-hosted only for apt-packages/container legs" routing lives
 # in the reusable workflows' job-level `runs-on` expression, not in the matrix
 # script. The expression is a GitHub Actions ternary of the form
@@ -498,6 +564,25 @@ end
         @test resolve(apt = "", container = "", default = ["self-hosted", "Linux", "X64", "gpu"]) ==
             ["self-hosted", "Linux", "X64", "gpu"]
     end
+
+    @testset "sublibrary downgrade accepts a runner label" begin
+        workflow = read(wf("sublibrary-downgrade.yml"), String)
+        @test occursin(r"(?m)^      runner:\n(?:        [^\n]*\n)*?        type: string$", workflow)
+        @test occursin(
+            """runs-on: \${{ (inputs.apt-packages != '' || inputs.container != '') && fromJSON('["ubuntu-24.04"]') || inputs.runner || 'ubuntu-latest' }}""",
+            workflow,
+        )
+    end
+end
+
+@testset "typos major release tracking" begin
+    root = joinpath(@__DIR__, "..")
+    manifest = joinpath(root, ".github", "typos", "requirements.txt")
+    @test isfile(manifest)
+    if isfile(manifest)
+        requirement = strip(read(manifest, String))
+        @test occursin(r"^typos==[1-9][0-9]*\.\*$", requirement)
+    end
 end
 
 @testset "downstream.yml selects a monorepo package project" begin
@@ -538,7 +623,6 @@ end
     @test occursin("dpkg --add-architecture i386", txt)
     @test occursin("inputs.julia-arch == 'x86'", txt)
     @test occursin("runner.os == 'Linux'", txt)
-    @test occursin("runner.environment == 'github-hosted'", txt)
     # Order: the i386 install must come before the setup-julia invocation.
     i386_at = findfirst("libc6:i386", txt)
     setup_at = findfirst("julia-actions/setup-julia", txt)
@@ -665,6 +749,31 @@ end
     @test isempty(collect_source_paths(joinpath(root, "Leaf")))
 end
 
+@testset "downgrade coverage input reaches julia-runtest" begin
+    for name in ("downgrade.yml", "sublibrary-downgrade.yml")
+        @testset "$name" begin
+            workflow = read(joinpath(@__DIR__, "..", ".github", "workflows", name), String)
+            inputs = match(r"(?ms)^on:\n  workflow_call:\n    inputs:\n(.*?)(?=^[^ \n]|\z)", workflow)
+            @test inputs !== nothing
+            if inputs !== nothing
+                coverage = match(r"(?m)^      coverage:\n((?:^        .*\n)+)", inputs.captures[1])
+                @test coverage !== nothing
+                if coverage !== nothing
+                    for setting in ("default: false", "required: false", "type: boolean")
+                        @test occursin(Regex("(?m)^        " * setting * "\\s*\$"), coverage.captures[1])
+                    end
+                end
+            end
+
+            runtest = match(r"(?ms)^      - uses: julia-actions/julia-runtest@v1\n        with:\n(.*?)(?=^        [^ ]|^      - |\z)", workflow)
+            @test runtest !== nothing
+            if runtest !== nothing
+                @test occursin(r"(?m)^          coverage: [\"']?\$\{\{ inputs\.coverage \}\}[\"']?\s*$", runtest.captures[1])
+            end
+        end
+    end
+end
+
 @testset "auto-precompile input is plumbed to JULIA_PKG_PRECOMPILE_AUTO" begin
     wf(p) = read(joinpath(@__DIR__, "..", ".github", "workflows", p), String)
 
@@ -678,18 +787,12 @@ end
     @test first(precompile_at) < first(steps_at)
     @test occursin("JULIA_PKG_PRECOMPILE_AUTO: \"\${{ inputs.auto-precompile && '1' || '0' }}\"", tests)
 
-    # Both fan-out workflows expose the input and forward it, or a caller has no
-    # way to set it: a job that `uses:` a reusable workflow may not carry `env:`.
-    for p in ("grouped-tests.yml", "sublibrary-project-tests.yml")
+    # A job that calls a reusable workflow can pass inputs but cannot set env.
+    for p in ("grouped-tests.yml", "sublibrary-project-tests.yml", "sublibrary-test-shard.yml")
         txt = wf(p)
         @test occursin("auto-precompile:", txt)
         @test occursin("auto-precompile: \${{ inputs.auto-precompile }}", txt)
     end
-
-    # sublibrary-project-tests fans out over four shards; every one must forward
-    # it, otherwise the setting silently applies to only part of the matrix.
-    subs = wf("sublibrary-project-tests.yml")
-    @test count("auto-precompile: \${{ inputs.auto-precompile }}", subs) == 4
 end
 
 @testset "sublibrary downgrade restores project metadata for QA" begin
@@ -710,4 +813,28 @@ end
             first(test_at)
     end
     @test count("if: \"\${{ inputs.group-env-value == 'QA' }}\"", txt) == 2
+end
+
+@testset "documentation artifact upload contract" begin
+    txt = read(joinpath(@__DIR__, "..", ".github", "workflows", "documentation.yml"), String)
+    block(pattern) = (m = match(pattern, txt); isnothing(m) ? "" : m.match)
+    upload_input = block(r"(?ms)^      upload-artifact:\n.*?(?=^      [\w-]+:|^jobs:)")
+    name = block(r"(?ms)^      artifact-name:\n.*?(?=^      [\w-]+:|^jobs:)")
+    upload = block(r"(?ms)^      - name: \"Upload Documentation as Artifact\"\n.*?(?=^      - |\z)")
+
+    @test occursin(r"(?m)^        default: false$", upload_input)
+    @test occursin(r"(?m)^        type: boolean$", upload_input)
+    @test occursin(r"(?m)^        default: \"docs-artifact\"$", name)
+    @test occursin(r"(?m)^        type: string$", name)
+    @test occursin(raw"if: \"${{ inputs.upload-artifact }}\"", upload)
+    @test occursin(raw"name: \"${{ inputs.artifact-name }}\"", upload)
+    @test occursin("path: \"docs/build\"", upload)
+    @test occursin("if-no-files-found: error", upload)
+    @test !occursin(r"(?m)^\s*overwrite:", upload)
+    build_at = findfirst("      - name: \"Build and Deploy Documentation\"", txt)
+    upload_at = findfirst("      - name: \"Upload Documentation as Artifact\"", txt)
+    @test !isnothing(build_at) && !isnothing(upload_at)
+    if !isnothing(build_at) && !isnothing(upload_at)
+        @test first(build_at) < first(upload_at)
+    end
 end

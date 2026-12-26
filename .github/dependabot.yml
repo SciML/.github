@@ -2,12 +2,24 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    ignore:
+      - dependency-name: "crate-ci/typos"
+        update-types: ["version-update:semver-patch", "version-update:semver-minor"]
     schedule:
       interval: "weekly"
     groups:
       github-actions:
         patterns:
           - "*"
+    commit-message:
+      prefix: "ci"
+    labels:
+      - "dependencies"
+  - package-ecosystem: "pip"
+    directory: "/.github/typos"
+    schedule:
+      interval: "weekly"
+    versioning-strategy: increase-if-necessary
     commit-message:
       prefix: "ci"
     labels:

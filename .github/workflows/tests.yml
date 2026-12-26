@@ -43,7 +43,7 @@ on:
         required: false
         type: string
       cache:
-        description: "Use the julia-actions/cache action for caching"
+        description: "Restore the Julia depot (packages, artifacts, precompile files) before the run, and save it from pushes to the default branch"
         default: false
         required: false
         type: boolean
@@ -121,6 +121,11 @@ on:
         default: "v1"
         required: false
         type: string
+      repository:
+        description: "Repository to test, as owner/name (empty = the repository whose workflow runs)"
+        default: ""
+        required: false
+        type: string
 
 jobs:
   tests:
@@ -143,6 +148,8 @@ jobs:
       JULIA_PKG_PRECOMPILE_AUTO: "${{ inputs.auto-precompile && '1' || '0' }}"
     steps:
       - uses: actions/checkout@v7
+        with:
+          repository: "${{ inputs.repository || github.repository }}"
 
       - name: "Configure PoCL workers for 32-bit Linux"
         if: >-
@@ -173,9 +180,23 @@ jobs:
         if: "${{ (inputs.julia-arch == 'x86' || inputs.julia-arch == 'i686') && runner.os == 'Linux' && inputs.container == '' }}"
         run: |
           sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libc6:i386 libstdc++6:i386 libgcc-s1:i386 libatomic1:i386
+          # An unreachable Microsoft source on the runner image fails `apt-get update`.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          # security.ubuntu.com is sometimes reachable only over IPv4. Apt prefers
+          # AAAA records and then dies with "network is unreachable" (connect 101)
+          # before Julia starts. CommonSolve.jl's scheduled x86 leg hit this on
+          # 2026-12-17. Force IPv4 and retry the update+install together.
+          apt_ipv4() { sudo apt-get -o Acquire::ForceIPv4=true "$@"; }
+          for attempt in 1 2 3; do
+            if apt_ipv4 update && apt_ipv4 install -y --no-install-recommends \
+              libc6:i386 libstdc++6:i386 libgcc-s1:i386 libatomic1:i386; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
 
       - name: "Setup Julia ${{ inputs.julia-version }}"
         uses: julia-actions/setup-julia@v3
@@ -205,15 +226,71 @@ jobs:
             echo "::notice title=pre lane skipped::Julia $version is not a release candidate (prerelease='${tag:-none}'); skipping build+test and reporting the pre lane as passing."
           fi
 
-      - uses: julia-actions/cache@v3
-        # Skip caching on self-hosted runners: demeter has a persistent, already
-        # warm depot (20-29GB), so the cache always MISSES and the post-job save
-        # tar-uploads 20-29GB at ~7MB/s (+30-62 min/job). Only useful on
-        # GitHub-hosted/ephemeral runners. `inputs.runner` is also populated for
-        # ordinary grouped-test legs, so it cannot identify the allocated runner.
-        if: "${{ inputs.cache && runner.environment == 'github-hosted' }}"
+      - name: "Compute the depot cache key"
+        # Not julia-actions/cache: that saves an entry per job on every run, pull
+        # requests included. Here every run restores and only pushes to the default
+        # branch save (see "Save the Julia depot"). Nightly is excluded because its
+        # version changes daily, so an entry would never be reused.
+        id: depot-key
+        if: "${{ inputs.cache && inputs.julia-version != 'nightly' && steps.prerelease-gate.outputs.run != 'false' }}"
+        shell: julia --startup-file=no --color=yes {0}
+        env:
+          # Everything that gives a job a different set of packages or precompile files.
+          CACHE_JOB: "${{ inputs.repository || github.repository }};${{ inputs.project }};${{ inputs.group }};bounds=${{ inputs.check-bounds }};cov=${{ inputs.coverage }}"
+          # Whether this run may save. "Save the Julia depot" must use the same condition.
+          CACHE_SAVES: >-
+            ${{ github.event_name == 'push' &&
+                github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          using Dates
+          # The self-hosted runners share one 1 Gbps internet link, which restores
+          # from GitHub's cache would saturate. There, cache only if the runner points
+          # at an in-cluster cache server, or in the one repository trialling this.
+          github_cache = "https://results-receiver.actions.githubusercontent.com"
+          results_url = rstrip(get(ENV, "ACTIONS_RESULTS_URL", github_cache), '/')
+          in_cluster = !isempty(results_url) && results_url != github_cache
+          trial = ENV["GITHUB_REPOSITORY"] == "SciML/SciMLOperators.jl"
+          if ENV["RUNNER_ENVIRONMENT"] != "github-hosted" && !in_cluster && !trial
+              println("::notice title=Depot cache off::This self-hosted runner has no in-cluster cache server, so `cache: true` is ignored.")
+              exit(0)
+          end
+
+          depot = first(DEPOT_PATH)
+          # actions/cache rejects commas in keys.
+          job = replace(ENV["CACHE_JOB"], r"[,\s]+" => "_")
+          prefix = "sciml-depot-v1;$(ENV["RUNNER_OS"]);$(Sys.ARCH);$VERSION;$job;"
+          # Nothing removes outdated packages from the depot, so runs that save start from
+          # an empty one each week (named by its Monday, UTC). Other runs may fall back to
+          # the latest entry from an earlier week.
+          week = "$prefix$(Dates.firstdayofweek(Date(now(UTC))));"
+          restore_keys = ENV["CACHE_SAVES"] == "true" ? [week] : [week, prefix]
+          open(ENV["GITHUB_OUTPUT"], "a") do io
+              println(io, "key=", week, ENV["GITHUB_SHA"])
+              println(io, "restore-keys<<EOF")
+              foreach(k -> println(io, k), restore_keys)
+              println(io, "EOF")
+              println(io, "paths<<EOF")
+              for dir in ("artifacts", "packages", "compiled", "scratchspaces")
+                  println(io, joinpath(depot, dir))
+              end
+              println(io, "EOF")
+          end
+          # By default Julia precompiles for the CPU it runs on, and another runner's
+          # CPU may reject the result. Build for a baseline plus AVX2 instead.
+          if Sys.ARCH === :x86_64 && !haskey(ENV, "JULIA_CPU_TARGET")
+              open(ENV["GITHUB_ENV"], "a") do io
+                  println(io, "JULIA_CPU_TARGET=generic;haswell,-rdrnd,clone_all")
+              end
+          end
+
+      - name: "Restore the Julia depot"
+        id: depot-restore
+        if: "${{ steps.depot-key.outputs.key != '' }}"
+        uses: actions/cache/restore@v6
         with:
-          token: "${{ secrets.GITHUB_TOKEN }}"
+          path: "${{ steps.depot-key.outputs.paths }}"
+          key: "${{ steps.depot-key.outputs.key }}"
+          restore-keys: "${{ steps.depot-key.outputs.restore-keys }}"
 
       - name: "Checkout SciML/.github for the develop-sources helper"
         if: "${{ inputs.buildpkg && inputs.project != '@.' && steps.prerelease-gate.outputs.run != 'false' }}"
@@ -249,8 +326,19 @@ jobs:
       - name: "Install system packages"
         if: "${{ inputs.apt-packages != '' && runner.os == 'Linux' && steps.prerelease-gate.outputs.run != 'false' }}"
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ inputs.apt-packages }}
+          # An unreachable Microsoft source on the runner image fails `apt-get update`.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          # Force IPv4: security.ubuntu.com's AAAA records are sometimes unreachable.
+          apt_ipv4() { sudo apt-get -o Acquire::ForceIPv4=true "$@"; }
+          for attempt in 1 2 3; do
+            if apt_ipv4 update && apt_ipv4 install -y ${{ inputs.apt-packages }}; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
 
       - uses: julia-actions/julia-buildpkg@v1
         if: "${{ inputs.buildpkg && steps.prerelease-gate.outputs.run != 'false' }}"
@@ -297,6 +385,7 @@ jobs:
         shell: bash
         env:
           COVERAGE_DIRECTORIES: "${{ inputs.coverage-directories }}"
+          TEST_GROUP: "${{ inputs.group }}"
         run: |
           existing=""
           IFS=',' read -ra requested <<< "$COVERAGE_DIRECTORIES"
@@ -309,6 +398,20 @@ jobs:
           done
           echo "directories=$existing" >> "$GITHUB_OUTPUT"
 
+          # One Codecov flag per test group, so a group whose run was cancelled or
+          # is still queued keeps its last result (carryforward) instead of
+          # counting as uncovered. Codecov allows 45 characters of [A-Za-z0-9_.-].
+          flag="${TEST_GROUP:-tests}"
+          case "${requested[0]}" in
+            lib/*) sublibrary="${requested[0]#lib/}"; flag="${sublibrary%%/*}-$flag" ;;
+          esac
+          flag="${flag//[^A-Za-z0-9_.-]/-}"
+          if [ "${#flag}" -gt 45 ]; then
+            sum="$(printf '%s' "$flag" | cksum | cut -d' ' -f1)"
+            flag="${flag:0:34}-$sum"
+          fi
+          echo "flag=$flag" >> "$GITHUB_OUTPUT"
+
       - uses: julia-actions/julia-processcoverage@v1
         if: "${{ inputs.coverage && steps.coverage-dirs.outputs.directories != '' }}"
         with:
@@ -320,6 +423,21 @@ jobs:
         continue-on-error: true
         with:
           files: lcov.info
+          flags: "${{ steps.coverage-dirs.outputs.flag }}"
           token: "${{ secrets.CODECOV_TOKEN }}"
           disable_safe_directory: true
           fail_ci_if_error: false
+
+      - name: "Save the Julia depot"
+        # Runs after failed tests too: the precompiled dependencies are still good.
+        # In a reusable workflow, `github` describes the caller's run.
+        if: >-
+          ${{ !cancelled() && steps.depot-key.outputs.key != '' &&
+              steps.depot-restore.outputs.cache-hit != 'true' &&
+              github.event_name == 'push' &&
+              github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: "${{ steps.depot-key.outputs.paths }}"
+          key: "${{ steps.depot-key.outputs.key }}"

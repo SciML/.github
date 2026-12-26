@@ -29,6 +29,7 @@ Two things live here:
     [`tagbot.yml`](#tagbotyml) · [`monorepo-tagbot.yml`](#monorepo-tagbotyml) ·
     [`dependabot-automerge.yml`](#dependabot-automergeyml) ·
     [`docs-preview-cleanup.yml`](#docs-preview-cleanupyml) ·
+    [`retest.yml`](#retestyml) ·
     [`major-version-tag.yml`](#major-version-tagyml)
 - [Monorepos: sublibrary CI](#monorepos-sublibrary-ci)
   - [Monorepo structure](#monorepo-structure) — full layout spec in [Monorepo.md](Monorepo.md)
@@ -154,7 +155,7 @@ tested via `project: lib/X` without a hand-written develop step.
 | `runner` | string | `""` | JSON-encoded `runs-on` (string or label array, e.g. `'["self-hosted","Linux","X64","gpu"]'`). When non-empty, overrides `self-hosted`/`os`. |
 | `container` | string | `""` | Docker container image to run the job in (e.g. `cmhyett/julia-fenics:latest` for Python-stack packages). Empty = no container. |
 | `timeout-minutes` | number | `360` | Job timeout. |
-| `cache` | boolean | `true` | Use `julia-actions/cache`. |
+| `cache` | boolean | `false` | Restore the Julia depot (packages, artifacts, precompile files) on every run and save it only from pushes to the default branch, starting from an empty depot each week. Ignored on `nightly`, and on self-hosted runners without an in-cluster cache server (restores from GitHub would saturate their shared internet link). |
 | `buildpkg` | boolean | `true` | Run `julia-actions/julia-buildpkg`. |
 | `coverage` | boolean | `true` | Collect coverage and upload to Codecov. |
 | `coverage-directories` | string | `"src,ext"` | Comma-separated dirs `julia-processcoverage` scans (e.g. `lib/X/src,lib/X/ext`). |
@@ -162,6 +163,7 @@ tested via `project: lib/X` without a hand-written develop step.
 | `allow-reresolve` | boolean | `true` | `julia-runtest` `allow_reresolve`. |
 | `julia-runtest-depwarn` | string | `"yes"` | `--depwarn` flag value. |
 | `continue-on-error` | boolean | — | Don't fail the run if the job fails (also auto-true on `nightly`). |
+| `repository` | string | `""` | Repository to test, as `owner/name`. Empty = the calling repository. |
 
 ```yaml
 jobs:
@@ -203,7 +205,8 @@ catching breakage you'd otherwise only find after release.
 | `julia-version` | string | `"1"` | Julia version. |
 | `julia-arch` | string | runner arch | Architecture. |
 | `self-hosted` / `os` | | `false` / `ubuntu-latest` | Runner selection. |
-| `cache` / `buildpkg` / `coverage` | boolean | `true` | As in `tests.yml`. |
+| `cache` | boolean | `false` | Use `julia-actions/cache`. GitHub-hosted runners only. |
+| `buildpkg` / `coverage` | boolean | `true` | As in `tests.yml`. |
 | `julia-runtest-depwarn` | string | `"error"` | `--depwarn` flag value. |
 | `continue-on-error` | boolean | — | Don't fail the run if the job fails. |
 
@@ -263,6 +266,7 @@ to catch under-specified `[compat]` lower bounds.
 | `self-hosted` / `os` | | `false` / `ubuntu-latest` | Runner selection. |
 | `apt-packages` | string | `""` | Space-separated apt packages to install before building/testing (Linux only). |
 | `container` | string | `""` | Docker container image to run the job in (e.g. `cmhyett/julia-fenics:latest` for Python-stack packages). Empty = no container. |
+| `coverage` | boolean | `false` | Run tests with code coverage. Coverage files stay on the runner. |
 
 ```yaml
 jobs:
@@ -295,16 +299,40 @@ documentation (and runs doctests, with coverage).
 | `github-token` | string | — | GitHub token for deploy auth. |
 | `debug-documenter` | boolean | `false` | Set `JULIA_DEBUG=Documenter`. |
 | `self-hosted` / `os` | | `false` / `ubuntu-latest` | Runner selection. |
-| `cache` | boolean | `true` | Use the Julia cache. |
+| `cache` | boolean | `false` | Use `julia-actions/cache`. GitHub-hosted runners only. |
 | `coverage` | boolean | `true` | Collect doctest coverage. |
 | `coverage-directories` | string | `"src,ext"` | Coverage dirs. |
 | `continue-on-error` | boolean | — | Don't fail the run if the job fails. |
+| `upload-artifact` | boolean | `false` | Upload `docs/build` as a workflow artifact when the build succeeds. |
+| `artifact-name` | string | `"docs-artifact"` | Name of the documentation artifact. |
+| `artifact-retention-days` | number | `3` | Days to keep that artifact (`0` = repository default). |
 
 ```yaml
 jobs:
   docs:
     uses: "SciML/.github/.github/workflows/documentation.yml@v1"
     secrets: "inherit"
+```
+
+Pull requests from forks can't deploy a documentation preview, so the job
+only reports whether the docs build. To let reviewers download and inspect
+the rendered docs, set `upload-artifact: true`; the site then appears as
+`docs-artifact` under the run's **Artifacts**. The build must produce files in
+`docs/build`; the upload fails if that directory has no files. When multiple
+documentation jobs run together, give each artifact a distinct name:
+
+```yaml
+jobs:
+  docs:
+    strategy:
+      matrix:
+        julia: ["1", "lts"]
+    uses: "SciML/.github/.github/workflows/documentation.yml@v1"
+    secrets: "inherit"
+    with:
+      julia-version: ${{ matrix.julia }}
+      upload-artifact: true
+      artifact-name: docs-${{ matrix.julia }}
 ```
 
 ### `runic.yml`
@@ -353,6 +381,8 @@ jobs:
 
 > Don't carry a `typos` ignore/version pin in each repo — the shared workflow
 > tracks a current `typos`, so you get fixes and dictionary updates centrally.
+
+Dependabot tracks the `typos` major version in `.github/typos/requirements.txt`.
 
 ### `benchmark.yml`
 
@@ -454,9 +484,11 @@ jobs:
 
 ### `dependabot-automerge.yml`
 
-Auto-approves Dependabot PRs matching the configured update types / ecosystems,
-then merges **only after every status check on the PR head has completed _and_
-passed** — not just the checks branch protection happens to mark *required*.
+Merges Dependabot PRs matching the configured update types / ecosystems, **only
+after every status check on the PR head has completed _and_ passed** — not just
+the checks branch protection happens to mark *required*. It does not approve the
+PR: where the default branch requires an approving review, a maintainer has to
+give it.
 
 This is deliberately stricter than a bare `gh pr merge --auto`. Native
 auto-merge waits only on *required* checks and merges immediately if a repo has
@@ -467,6 +499,11 @@ protection config. If any check fails, no checks are present, or the wait times
 out, the PR is left for a human with an explanatory comment (the job still
 succeeds — holding is a valid outcome, not a failure). No repo-level "auto-merge
 enabled" setting is required.
+
+GitHub ends a job after 6 hours (by default also on self-hosted runners), and CI
+can stay queued for longer. A job that is still waiting after 5.5 hours
+therefore hands over to the next of five chained jobs, `automerge` to
+`automerge-5`, in the same run. The jobs that are not needed show as skipped.
 
 In both public and private repositories, grant the calling job all four
 permissions shown below. GitHub validates the reusable job's permissions before
@@ -480,7 +517,7 @@ repository's default token scopes instead.
 | `update-types` | string | `"version-update:semver-patch,version-update:semver-minor"` | Dependabot update types to auto-merge. |
 | `ecosystems` | string | `""` | Comma-separated `package-ecosystem`s to restrict to (e.g. `github-actions`); empty = any. |
 | `merge-method` | string | `"squash"` | `squash`, `merge`, or `rebase`. |
-| `wait-timeout-minutes` | number | `720` | Max minutes to wait for all checks to finish before holding the PR for a human. The job exits as soon as checks finish — this is only the give-up cap for stuck CI, so it's generous (12h) for heavy suites. |
+| `wait-timeout-minutes` | number | `1440` | Max minutes to wait for all checks to finish before holding the PR for a human. The job exits as soon as checks finish — this is only the give-up cap for stuck CI, so it's generous (24h) for heavy suites. The five chained jobs cover 1650 minutes, so a larger value counts as 1650. |
 
 ```yaml
 # .github/workflows/DependabotAutoMerge.yml
@@ -521,6 +558,21 @@ jobs:
     uses: "SciML/.github/.github/workflows/docs-preview-cleanup.yml@v1"
     secrets: "inherit"
 ```
+
+### `retest.yml`
+
+Tests the current default branch of any SciML repositories with freshly resolved
+dependencies, on the matrix their own CI declares. Use it for repositories
+without recent pushes: GitHub refuses to re-run a run older than 30 days, and
+most callers have no `workflow_dispatch` trigger. It is not a reusable workflow;
+start it from this repository, with about 8 repositories per run:
+
+```bash
+gh workflow run retest.yml -R SciML/.github -f repositories="MuladdMacro.jl RootedTrees.jl"
+```
+
+A repository that does not call `grouped-tests.yml` runs its whole suite on
+`["lts", "1", "pre"]`.
 
 ### `major-version-tag.yml`
 
@@ -751,11 +803,9 @@ The script's output modes:
 
 Lists the affected `lib/*` (with change detection) and runs each via
 `tests.yml` `project: lib/X`, expanding `test_groups.toml`. No root dispatcher
-needed. The affected-sublibrary matrix is sharded into 200-cell batches across
-parallel `test-N` jobs so no single `strategy.matrix` exceeds GitHub's hard
-256-jobs-per-matrix cap (above it GitHub instantiates no cells and fails the run
-with nothing scheduled — reached by monorepo-wide changes that touch many
-sublibraries at once, e.g. a QA/ExplicitImports conversion).
+needed. Each nonempty batch of up to 200 test cells runs in its own matrix,
+up to 800 cells per run. When the detector returns an empty matrix, the
+`Affected sublibraries` job is skipped.
 
 | Input | Type | Default | Description |
 |---|---|---|---|
@@ -797,8 +847,10 @@ Downgrade-compat tests for each `lib/*` sublibrary.
 | `exclude` | string | `""` | Space-separated sublibrary names to exclude from auto-discovery. |
 | `group-env-name` | string | `""` | Optional group env var name (e.g. `ODEDIFFEQ_TEST_GROUP`). |
 | `group-env-value` | string | `""` | Value for `group-env-name`. |
+| `runner` | string | `""` | Test runner label. An empty label selects `ubuntu-latest`. Jobs with apt packages or a container always use `ubuntu-24.04`. |
 | `apt-packages` | string | `""` | Space-separated apt packages to install before building/testing (Linux only). |
 | `container` | string | `""` | Docker container image to run the job in (e.g. `cmhyett/julia-fenics:latest` for Python-stack packages). Empty = no container. |
+| `coverage` | boolean | `false` | Run tests with code coverage. Coverage files stay on the runner. |
 
 ```yaml
 jobs:
@@ -832,6 +884,8 @@ jobs:
 - **No `CompatHelper.yml`.** `[compat]` bumps come from Dependabot's Julia
   ecosystem support; CompatHelper is retired in this system.
 - **Coverage:** add `CODECOV_TOKEN` (see below) and leave `coverage: true`.
+  Each upload carries a Codecov flag named after its test group (`lib/<name>` groups
+  get `<name>-<group>`), so carryforward flags can fill in groups that did not run.
 - **Formatting:** prefer `runic.yml`.
 
 ---

@@ -80,7 +80,8 @@ class DepotCacheTest < Minitest::Test
           assert status.success?, out
           keyed = File.read(output.path).include?("key=sciml-depot-v1;")
           assert_equal !keyed, out.include?("::notice"), "a skipped cache must say so"
-          assert_empty File.read(env_file.path) unless keyed
+          # Entries are per CPU, so Julia's default target (the CPU it runs on) must stand.
+          assert_empty File.read(env_file.path)
           return keyed ? File.read(output.path) : nil
         end
       end
@@ -110,6 +111,15 @@ class DepotCacheTest < Minitest::Test
     current, fallback = restore_keys(other)
     assert(mondays.any? { |monday| current == "#{fallback}#{monday};" })
     assert fallback.end_with?(";x;")
+  end
+
+  def test_entries_are_separate_per_cpu
+    outputs = key_outputs("github-hosted", GITHUB_CACHE, "SciML/A.jl")
+    cpu, status = Open3.capture2("julia", "--startup-file=no", "-e", "print(Sys.CPU_NAME)")
+    assert status.success?
+    [outputs[/^key=(.*)$/, 1], *restore_keys(outputs)].each do |key|
+      assert_includes key.split(";"), cpu, "#{key} could restore precompile files built for another CPU"
+    end
   end
 
   def test_self_hosted_runners_do_not_restore_from_github

@@ -5,11 +5,25 @@ require "yaml"
 
 Encoding.default_external = Encoding::UTF_8
 
-# Runs the jobs of dependabot-automerge.yml in order against a stand-in `gh` and
-# a simulated clock on which every poll takes five minutes. Like GitHub, the
-# stand-in `sleep` ends a job that has run for six hours.
 WORKFLOW = ARGV.fetch(0) { File.join(__dir__, "../.github/workflows/dependabot-automerge.yml") }
-JOBS = YAML.safe_load(File.read(WORKFLOW), aliases: true).fetch("jobs")
+PUBLIC_WORKFLOW = YAML.safe_load(File.read(WORKFLOW), aliases: true)
+PUBLIC_INPUTS = PUBLIC_WORKFLOW.fetch(true).fetch("workflow_call").fetch("inputs")
+public_jobs = PUBLIC_WORKFLOW.fetch("jobs")
+call = public_jobs.values.first
+unless public_jobs.size == 1 && call["uses"]&.start_with?("./.github/workflows/") &&
+       call["if"] == "github.actor == 'dependabot[bot]'"
+  abort "FAILED: ordinary pull requests must see one actor-gated call, found jobs: #{public_jobs.keys.join(', ')}"
+end
+puts "ok: ordinary pull requests see one actor-gated call and no continuation jobs"
+
+forwarded_inputs = PUBLIC_INPUTS.keys.to_h { |name| [name, "${{ inputs.#{name} }}"] }
+abort "FAILED: Dependabot call must forward the public inputs" unless call.fetch("with") == forwarded_inputs
+
+# For a Dependabot actor, run the called jobs in order against a stand-in `gh`
+# and a simulated clock on which every poll takes five minutes. Like GitHub,
+# the stand-in `sleep` ends a job that has run for six hours.
+chain_path = File.join(File.dirname(WORKFLOW), File.basename(call.fetch("uses")))
+JOBS = YAML.safe_load(File.read(chain_path), aliases: true).fetch("jobs")
 
 STAND_INS = <<~'BASH'
   date() { cat "$DIR/clock"; }
@@ -42,8 +56,7 @@ def simulate(finish_at:, conclusion: "success", timeout: nil, lookup_fails_at: -
     File.write("#{dir}/clock", 60 * 1_000_000)
     File.write("#{dir}/running", JSON.dump(check_runs: [own, check("completed", "success", 7), check("queued", nil, 8)]))
     File.write("#{dir}/finished", JSON.dump(check_runs: [own, check("completed", "success", 7), check("completed", conclusion, 8)]))
-    timeout ||= YAML.safe_load(File.read(WORKFLOW), aliases: true).fetch(true)
-      .dig("workflow_call", "inputs", "wait-timeout-minutes", "default")
+    timeout ||= PUBLIC_INPUTS.fetch("wait-timeout-minutes").fetch("default")
     waiting_since = ""
     log = []
     JOBS.each_with_index do |(name, job), index|

@@ -503,7 +503,8 @@ enabled" setting is required.
 GitHub ends a job after 6 hours (by default also on self-hosted runners), and CI
 can stay queued for longer. A job that is still waiting after 5.5 hours
 therefore hands over to the next of five chained jobs, `automerge` to
-`automerge-5`, in the same run. The jobs that are not needed show as skipped.
+`automerge-5`, in the same run. On Dependabot PRs, jobs that are not needed show
+as skipped. Other PRs see only the skipped Dependabot auto-merge call.
 
 In both public and private repositories, grant the calling job all four
 permissions shown below. GitHub validates the reusable job's permissions before

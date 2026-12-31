@@ -38,7 +38,7 @@ on:
         required: false
         type: string
       runner:
-        description: "Runner label for the test jobs (defaults to ubuntu-latest)"
+        description: "Runner label for tests without apt packages or a container (defaults to ubuntu-latest)"
         default: ""
         required: false
         type: string
@@ -100,7 +100,9 @@ jobs:
   test:
     needs: discover
     if: needs.discover.outputs.has_any == 'true'
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    # apt-packages / container legs need passwordless sudo / docker, which every
+    # runner behind `ubuntu-latest` has. Other runners a caller names may not.
+    runs-on: ${{ (inputs.apt-packages != '' || inputs.container != '') && fromJSON('["ubuntu-latest"]') || inputs.runner || 'ubuntu-latest' }}
     container: ${{ inputs.container }}
     strategy:
       fail-fast: false

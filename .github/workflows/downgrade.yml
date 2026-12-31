@@ -67,7 +67,9 @@ on:
 jobs:
   downgrade:
     name: "Downgrade Tests${{ inputs.group != '' && format(' - {0}', inputs.group) || '' }}"
-    runs-on: ${{ inputs.self-hosted && 'self-hosted' || inputs.os }}
+    # apt-packages / container legs need passwordless sudo / docker, which every
+    # runner behind `ubuntu-latest` has. Other runners a caller names may not.
+    runs-on: ${{ (inputs.apt-packages != '' || inputs.container != '') && fromJSON('["ubuntu-latest"]') || (inputs.self-hosted && 'self-hosted' || inputs.os) }}
     container: ${{ inputs.container }}
     steps:
       - uses: actions/checkout@v7

@@ -60,7 +60,8 @@ jobs:
       # Self-hosted runners have no Ruby or PyYAML.
       - name: "Install Ruby and PyYAML"
         run: |
-          if ! { command -v ruby && python3 -c "import yaml"; }; then
+          if ! ruby -e 'require "yaml"; require "minitest"' || ! python3 -c "import yaml"; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
             sudo apt-get update
             sudo apt-get install -y ruby ruby-minitest python3-yaml
           fi

@@ -60,8 +60,10 @@ jobs:
       # Self-hosted runners have no Ruby or PyYAML.
       - name: "Install Ruby and PyYAML"
         run: |
-          command -v ruby && python3 -c "import yaml" ||
-            { sudo apt-get update && sudo apt-get install -y ruby ruby-minitest python3-yaml; }
+          if ! { command -v ruby && python3 -c "import yaml"; }; then
+            sudo apt-get update
+            sudo apt-get install -y ruby ruby-minitest python3-yaml
+          fi
       - name: "Run Dependabot YAML tests"
         run: ruby test/test_dependabot.rb
       - name: "Run Dependabot auto-merge tests"

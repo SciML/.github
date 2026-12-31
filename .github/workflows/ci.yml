@@ -20,10 +20,7 @@ concurrency:
 jobs:
   actionlint:
     name: "actionlint + shellcheck"
-    # Pinned to a GitHub-hosted runner: this job pulls a docker:// image, which the
-    # self-hosted pool (squats `ubuntu-latest`, no Docker) fails to pull. Self-hosted
-    # runners do not carry the `ubuntu-24.04` label, so this forces GitHub-hosted.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       # The rhysd/actionlint image bundles shellcheck, so `run:` scripts in the
@@ -57,9 +54,12 @@ jobs:
 
   workflow-config-tests:
     name: "Workflow configuration tests"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Self-hosted runners have no Ruby.
+      - name: "Install Ruby"
+        run: command -v ruby || { sudo apt-get update && sudo apt-get install -y ruby ruby-minitest; }
       - name: "Run Dependabot YAML tests"
         run: ruby test/test_dependabot.rb
       - name: "Run Dependabot auto-merge tests"

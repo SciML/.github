@@ -57,9 +57,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Self-hosted runners have no Ruby.
-      - name: "Install Ruby"
-        run: command -v ruby || { sudo apt-get update && sudo apt-get install -y ruby ruby-minitest; }
+      # Self-hosted runners have no Ruby or PyYAML.
+      - name: "Install Ruby and PyYAML"
+        run: |
+          command -v ruby && python3 -c "import yaml" ||
+            { sudo apt-get update && sudo apt-get install -y ruby ruby-minitest python3-yaml; }
       - name: "Run Dependabot YAML tests"
         run: ruby test/test_dependabot.rb
       - name: "Run Dependabot auto-merge tests"

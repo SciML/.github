@@ -27,8 +27,7 @@ permissions:
 
 jobs:
   detect:
-    # A GitHub-hosted runner: the matrix script needs PyYAML, which that image has.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.compute.outputs.matrix }}
     steps:
@@ -36,6 +35,13 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: "1"
+      - name: "Install PyYAML"
+        run: |
+          if ! python3 -c "import yaml"; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+            sudo apt-get update
+            sudo apt-get install -y python3-yaml
+          fi
       - name: "Compute the test matrix of each repository"
         id: compute
         env:

@@ -729,6 +729,60 @@ end
     @test isempty(collect_source_paths(joinpath(root, "Leaf")))
 end
 
+@testset "develop_sources: Pkg.test retains local paths and runtime metadata" begin
+    root = make_sources_fixture()
+    top, mid, extra = joinpath.(root, ("Top", "Mid", "RootExtra"))
+    mkpath(joinpath(extra, "src"))
+    extra_uuid = "55555555-5555-5555-5555-555555555555"
+    write(joinpath(extra, "src", "RootExtra.jl"), "module RootExtra\nend\n")
+    write(joinpath(extra, "Project.toml"), "name = \"RootExtra\"\nuuid = \"$extra_uuid\"\n")
+    write(joinpath(mid, "src", "Mid.jl"), "module Mid\nimport Leaf\nend\n")
+    write(joinpath(top, "src", "Top.jl"), "module Top\nimport Mid\nend\n")
+    project = joinpath(top, "Project.toml")
+    open(project, "a") do io
+        print(
+            io, """
+            RootExtra = {path = "../RootExtra"}
+
+            [extras]
+            Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
+            RootExtra = "$extra_uuid"
+            Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+            [targets]
+            test = ["Pkg", "RootExtra", "Test"]
+            """
+        )
+    end
+    original = read(project, String)
+    mkpath(joinpath(top, "test"))
+    write(
+        joinpath(top, "test", "runtests.jl"), """
+        using Pkg, Test, Top, RootExtra
+
+        @testset "resolved checkout sources" begin
+            for pkg in (Top, Top.Mid, Top.Mid.Leaf, RootExtra)
+                source = realpath(pathof(pkg))
+                @test source == realpath(joinpath(@__DIR__, "..", "..", string(nameof(pkg)), "src", string(nameof(pkg)) * ".jl"))
+            end
+            @test !any(info -> info.name == "TestOnly", values(Pkg.dependencies()))
+            @test read(joinpath(@__DIR__, "..", "Project.toml"), String) == $(repr(original))
+        end
+        """
+    )
+    previous = Base.active_project()
+    try
+        package = develop_sources(top)
+        @test read(project, String) == original
+        Pkg.test(isnothing(package) ? String[] : [package])
+        leaf = joinpath(root, "Leaf")
+        @test develop_sources(leaf) === nothing
+        @test !isfile(joinpath(leaf, "Manifest.toml"))
+    finally
+        Pkg.activate(previous)
+    end
+end
+
 @testset "downgrade coverage input reaches julia-runtest" begin
     for name in ("downgrade.yml", "sublibrary-downgrade.yml")
         @testset "$name" begin

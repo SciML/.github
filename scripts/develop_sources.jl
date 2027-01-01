@@ -150,8 +150,11 @@ function install_source_specs(specs)
 end
 
 function copy_source_manifest(proj, test_env)
-    version = "$(VERSION.major).$(VERSION.minor)"
-    for filename in ("JuliaManifest-v$version.toml", "Manifest-v$version.toml", "JuliaManifest.toml", "Manifest.toml")
+    filenames = ("JuliaManifest.toml", "Manifest.toml")
+    if VERSION >= v"1.10.8"
+        filenames = ("JuliaManifest-v1.10.toml", "Manifest-v1.10.toml", filenames...)
+    end
+    for filename in filenames
         path = joinpath(proj, filename)
         isfile(path) || continue
         manifest = TOML.parsefile(path)

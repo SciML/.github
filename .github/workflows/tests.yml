@@ -292,6 +292,7 @@ jobs:
           path: .sciml-dotgithub
 
       - name: "Develop in-repo [sources] path deps of ${{ inputs.project }}"
+        id: source-setup
         # On Julia < 1.11 the [sources] section is not auto-resolved during
         # build/test, so develop the in-repo path deps the sub-project declares
         # -- transitively, but skipping a developed dependency's *test-only*
@@ -312,7 +313,13 @@ jobs:
           # not the workspace where `.sciml-dotgithub` was checked out. Anchor at
           # GITHUB_WORKSPACE so it resolves regardless of the script's location.
           include(joinpath(ENV["GITHUB_WORKSPACE"], ".sciml-dotgithub", "scripts", "develop_sources.jl"))
-          develop_sources(raw"${{ inputs.project }}")
+          package = develop_sources(raw"${{ inputs.project }}")
+          if package !== nothing
+              open(ENV["GITHUB_OUTPUT"], "a") do io
+                  println(io, "package=", package)
+                  println(io, "project=", replace(relpath(dirname(Base.active_project())), '\\' => '/'))
+              end
+          end
 
       - name: "Install system packages"
         if: "${{ inputs.apt-packages != '' && runner.os == 'Linux' && steps.prerelease-gate.outputs.run != 'false' }}"
@@ -334,7 +341,7 @@ jobs:
       - uses: julia-actions/julia-buildpkg@v1
         if: "${{ inputs.buildpkg && steps.prerelease-gate.outputs.run != 'false' }}"
         with:
-          project: "${{ inputs.project }}"
+          project: "${{ steps.source-setup.outputs.project || inputs.project }}"
 
       - name: "Set test group env (${{ inputs.group-env-name }})"
         # Set the group under a configurable env var name so sublibraries that
@@ -345,7 +352,7 @@ jobs:
         run: echo "${{ inputs.group-env-name }}=${{ inputs.group }}" >> "$GITHUB_ENV"
 
       - name: "Run tests ${{ inputs.self-hosted && '' || format('on {0}', inputs.os) }} with Julia v${{ inputs.julia-version }}"
-        if: "${{ steps.prerelease-gate.outputs.run != 'false' }}"
+        if: "${{ steps.prerelease-gate.outputs.run != 'false' && steps.source-setup.outputs.package == '' }}"
         uses: julia-actions/julia-runtest@v1
         with:
           project: "${{ inputs.project }}"
@@ -359,6 +366,31 @@ jobs:
           # shared self-hosted runners fall back to 2 when left at 'auto' to
           # avoid oversubscribing (an explicit integer is always honored).
           JULIA_NUM_THREADS: "${{ (inputs.self-hosted && inputs.num-threads == 'auto') && '2' || inputs.num-threads }}"
+
+      - name: "Run tests with local test sources"
+        # julia-runtest calls Pkg.test without a package name. The separate
+        # source environment needs the package named explicitly.
+        if: "${{ steps.prerelease-gate.outputs.run != 'false' && steps.source-setup.outputs.package != '' }}"
+        shell: julia --color=yes --inline=yes {0}
+        env:
+          TEST_PACKAGE: "${{ steps.source-setup.outputs.package }}"
+          TEST_PROJECT: "${{ steps.source-setup.outputs.project }}"
+          COVERAGE: "${{ inputs.coverage }}"
+          CHECK_BOUNDS: "${{ inputs.check-bounds }}"
+          DEPWARN: "${{ inputs.julia-runtest-depwarn }}"
+          ALLOW_RERESOLVE: "${{ inputs.allow-reresolve }}"
+          FORCE_LATEST_COMPATIBLE_VERSION: "${{ inputs.force-latest-compatible-version }}"
+          JULIA_NUM_THREADS: "${{ (inputs.self-hosted && inputs.num-threads == 'auto') && '2' || inputs.num-threads }}"
+        run: |
+          using Pkg
+          Pkg.activate(ENV["TEST_PROJECT"])
+          Pkg.test(
+              ENV["TEST_PACKAGE"];
+              coverage = parse(Bool, ENV["COVERAGE"]),
+              julia_args = ["--check-bounds=" * ENV["CHECK_BOUNDS"], "--depwarn=" * ENV["DEPWARN"]],
+              allow_reresolve = parse(Bool, ENV["ALLOW_RERESOLVE"]),
+              force_latest_compatible_version = parse(Bool, ENV["FORCE_LATEST_COMPATIBLE_VERSION"]),
+          )
 
       - name: "Filter coverage directories to those that exist"
         # julia-processcoverage hard-errors on directories that don't exist

@@ -24,19 +24,20 @@
 # Developing those would inject phantom direct deps into the package-under-test's
 # environment, which then trips Aqua's stale-deps / deps-compat checks
 # (SciML/Optimization.jl#1228). The package-under-test itself (the root of the
-# walk) is exempt from this filter: its own test-only [sources] are legitimately
-# needed when its own test suite runs.
+# walk) is exempt from this filter: its own test-only [sources] are needed in
+# the test sandbox. When the root declares them, develop the root and its
+# sources in a separate environment. Julia 1.10 prunes manifest entries that
+# are only test extras when Pkg.test starts from the root project itself.
 #
 # Usage (from a workflow step):
 #   include("scripts/develop_sources.jl")
 #   develop_sources(project_dir)
 #
-# `develop_sources` activates `project_dir`, computes the source specs via
-# `collect_source_specs`, then installs them with `install_source_specs`. The pure
-# source-collection logic is split out so it can be unit-tested without mutating
-# any environment.
+# If `develop_sources` returns a package name, call `Pkg.test(name)` in the
+# environment it activated. Otherwise, call `Pkg.test()` as usual.
 
 using Pkg
+using TOML
 
 """
     collect_source_paths(proj) -> Vector{String}
@@ -90,9 +91,10 @@ function _collect_source_paths_and_specs(proj::AbstractString)
     queue = String[projroot]
     while !isempty(queue)
         dir = popfirst!(queue)
-        tomlpath = joinpath(dir, "Project.toml")
+        tomlpath = joinpath(dir, "JuliaProject.toml")
+        isfile(tomlpath) || (tomlpath = joinpath(dir, "Project.toml"))
         isfile(tomlpath) || continue
-        toml = Pkg.TOML.parsefile(tomlpath)
+        toml = TOML.parsefile(tomlpath)
         sources = get(toml, "sources", nothing)
         sources isa AbstractDict || continue
         isroot = normpath(abspath(dir)) == projroot
@@ -148,16 +150,88 @@ function install_source_specs(specs)
     return nothing
 end
 
+function copy_source_manifest(proj, project, test_env)
+    filenames = ("JuliaManifest.toml", "Manifest.toml")
+    if haskey(project, "manifest")
+        filenames = (project["manifest"],)
+    elseif VERSION >= v"1.10.8"
+        filenames = ("JuliaManifest-v1.10.toml", "Manifest-v1.10.toml", filenames...)
+    end
+    for filename in filenames
+        path = isabspath(filename) ? filename : abspath(proj, filename)
+        isfile(path) || continue
+        manifest = TOML.parsefile(path)
+        # Both v1 and v2 store relative paths against the manifest directory.
+        manifest_dir = dirname(path)
+        packages = get(manifest, "manifest_format", nothing) isa String ? get(manifest, "deps", Dict()) : manifest
+        for entries in values(packages), entry in entries
+            if haskey(entry, "path")
+                entry["path"] = normpath(joinpath(manifest_dir, entry["path"]))
+            end
+            url = get(entry, "repo-url", nothing)
+            if url !== nothing && isdir(joinpath(manifest_dir, url))
+                entry["repo-url"] = normpath(joinpath(manifest_dir, url))
+            end
+        end
+        open(io -> TOML.print(io, manifest), joinpath(test_env, "Manifest.toml"), "w")
+        return
+    end
+    return
+end
+
+function copy_source_preferences(proj, project, test_env)
+    exported = get(project, "preferences", Dict())
+    local_preferences = Dict()
+    for filename in ("JuliaLocalPreferences.toml", "LocalPreferences.toml")
+        path = joinpath(proj, filename)
+        isfile(path) || continue
+        local_preferences = TOML.parsefile(path)
+        cp(path, joinpath(test_env, filename))
+        break
+    end
+    isempty(exported) && isempty(local_preferences) && return
+
+    # Julia resolves preference names through the project's UUID mappings.
+    # Extras make them visible without adding dependencies to the staged project.
+    names = union(keys(exported), keys(local_preferences))
+    mappings = merge(
+        get(project, "weakdeps", Dict()), get(project, "extras", Dict()), get(project, "deps", Dict())
+    )
+    extras = Dict(name => mappings[name] for name in names if haskey(mappings, name))
+    staged = Dict("preferences" => exported, "extras" => extras)
+    open(io -> TOML.print(io, staged), joinpath(test_env, "Project.toml"), "w")
+    return
+end
+
 """
     develop_sources(proj)
 
-Activate `proj` and, on Julia < 1.11, install its `[sources]` deps (see
-`collect_source_specs` and `install_source_specs`). No-op on Julia >= 1.11.
+Activate `proj` and install its sources on Julia < 1.11. On Julia 1.10, if
+the package has sourced test extras, activate a separate environment with
+the package and its sources and return the package name to pass to `Pkg.test`.
+The caller can get the environment path from `Base.active_project()`.
+Return `nothing` when no separate test environment is needed.
 """
 function develop_sources(proj::AbstractString)
     Pkg.activate(proj)
     VERSION < v"1.11.0-DEV.0" || return nothing
-    return install_source_specs(collect_source_specs(proj))
+    specs = collect_source_specs(proj)
+    isempty(specs) && return nothing
+    VERSION >= v"1.10" || return install_source_specs(specs)
+    root = abspath(proj)
+    project = TOML.parsefile(Base.active_project())
+    sources = project["sources"]
+    deps = get(project, "deps", Dict())
+    test_deps = get(get(project, "targets", Dict()), "test", String[])
+    if any(dep -> haskey(sources, dep) && !haskey(deps, dep), test_deps)
+        test_env = mktempdir(root; prefix = ".sciml-source-test-", cleanup = false)
+        copy_source_manifest(root, project, test_env)
+        copy_source_preferences(root, project, test_env)
+        Pkg.activate(test_env)
+        install_source_specs([Pkg.PackageSpec(path = root); specs])
+        return project["name"]
+    end
+    return install_source_specs(specs)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

@@ -91,7 +91,8 @@ function _collect_source_paths_and_specs(proj::AbstractString)
     queue = String[projroot]
     while !isempty(queue)
         dir = popfirst!(queue)
-        tomlpath = joinpath(dir, "Project.toml")
+        tomlpath = joinpath(dir, "JuliaProject.toml")
+        isfile(tomlpath) || (tomlpath = joinpath(dir, "Project.toml"))
         isfile(tomlpath) || continue
         toml = TOML.parsefile(tomlpath)
         sources = get(toml, "sources", nothing)
@@ -149,29 +150,56 @@ function install_source_specs(specs)
     return nothing
 end
 
-function copy_source_manifest(proj, test_env)
+function copy_source_manifest(proj, project, test_env)
     filenames = ("JuliaManifest.toml", "Manifest.toml")
-    if VERSION >= v"1.10.8"
+    if haskey(project, "manifest")
+        filenames = (project["manifest"],)
+    elseif VERSION >= v"1.10.8"
         filenames = ("JuliaManifest-v1.10.toml", "Manifest-v1.10.toml", filenames...)
     end
     for filename in filenames
-        path = joinpath(proj, filename)
+        path = isabspath(filename) ? filename : abspath(proj, filename)
         isfile(path) || continue
         manifest = TOML.parsefile(path)
         # Both v1 and v2 store relative paths against the manifest directory.
+        manifest_dir = dirname(path)
         packages = get(manifest, "manifest_format", nothing) isa String ? get(manifest, "deps", Dict()) : manifest
         for entries in values(packages), entry in entries
             if haskey(entry, "path")
-                entry["path"] = normpath(joinpath(proj, entry["path"]))
+                entry["path"] = normpath(joinpath(manifest_dir, entry["path"]))
             end
             url = get(entry, "repo-url", nothing)
-            if url !== nothing && isdir(joinpath(proj, url))
-                entry["repo-url"] = normpath(joinpath(proj, url))
+            if url !== nothing && isdir(joinpath(manifest_dir, url))
+                entry["repo-url"] = normpath(joinpath(manifest_dir, url))
             end
         end
-        open(io -> TOML.print(io, manifest), joinpath(test_env, filename), "w")
+        open(io -> TOML.print(io, manifest), joinpath(test_env, "Manifest.toml"), "w")
         return
     end
+    return
+end
+
+function copy_source_preferences(proj, project, test_env)
+    exported = get(project, "preferences", Dict())
+    local_preferences = Dict()
+    for filename in ("JuliaLocalPreferences.toml", "LocalPreferences.toml")
+        path = joinpath(proj, filename)
+        isfile(path) || continue
+        local_preferences = TOML.parsefile(path)
+        cp(path, joinpath(test_env, filename))
+        break
+    end
+    isempty(exported) && isempty(local_preferences) && return
+
+    # Julia resolves preference names through the project's UUID mappings.
+    # Extras make them visible without adding dependencies to the staged project.
+    names = union(keys(exported), keys(local_preferences))
+    mappings = merge(
+        get(project, "weakdeps", Dict()), get(project, "extras", Dict()), get(project, "deps", Dict())
+    )
+    extras = Dict(name => mappings[name] for name in names if haskey(mappings, name))
+    staged = Dict("preferences" => exported, "extras" => extras)
+    open(io -> TOML.print(io, staged), joinpath(test_env, "Project.toml"), "w")
     return
 end
 
@@ -191,13 +219,14 @@ function develop_sources(proj::AbstractString)
     isempty(specs) && return nothing
     VERSION >= v"1.10" || return install_source_specs(specs)
     root = abspath(proj)
-    project = TOML.parsefile(joinpath(root, "Project.toml"))
+    project = TOML.parsefile(Base.active_project())
     sources = project["sources"]
     deps = get(project, "deps", Dict())
     test_deps = get(get(project, "targets", Dict()), "test", String[])
     if any(dep -> haskey(sources, dep) && !haskey(deps, dep), test_deps)
         test_env = mktempdir(root; prefix = ".sciml-source-test-", cleanup = false)
-        copy_source_manifest(root, test_env)
+        copy_source_manifest(root, project, test_env)
+        copy_source_preferences(root, project, test_env)
         Pkg.activate(test_env)
         install_source_specs([Pkg.PackageSpec(path = root); specs])
         return project["name"]

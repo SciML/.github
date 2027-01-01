@@ -783,6 +783,97 @@ end
     end
 end
 
+if v"1.10" <= VERSION < v"1.11.0-DEV.0"
+    @testset "develop_sources: staged caller configuration" begin
+        @testset "develop_sources: caller preferences reach build and test sandboxes" begin
+            root = make_sources_fixture()
+            mid, leaf = joinpath.(root, ("Mid", "Leaf"))
+            project = joinpath(mid, "Project.toml")
+            test_uuid = string(Base.PkgId(Test).uuid)
+            original = replace(read(project, String), "[extras]\n" => "[extras]\nTest = \"$test_uuid\"\n")
+            original *= "\n[preferences.Test]\nexported = \"from project\"\nchoice = \"exported value\"\n"
+            write(project, original)
+            write(joinpath(mid, "LocalPreferences.toml"), "[Test]\nchoice = \"lower precedence\"\n")
+            write(joinpath(mid, "JuliaLocalPreferences.toml"), "[Test]\nchoice = \"caller-selected\"\n")
+            open(joinpath(leaf, "Project.toml"), "a") do io
+                println(io, "\n[deps]\nTest = \"$test_uuid\"")
+            end
+            mkpath(joinpath(leaf, "deps"))
+            write(
+                joinpath(leaf, "deps", "build.jl"), """
+                prefs = Base.get_preferences(Base.UUID("$test_uuid"))
+                write(joinpath(@__DIR__, "observed"), get(prefs, "choice", "default"))
+                """
+            )
+            mkpath(joinpath(mid, "test"))
+            write(joinpath(mid, "test", "Project.toml"), "[deps]\nTest = \"$test_uuid\"\n")
+            write(
+                joinpath(mid, "test", "runtests.jl"), """
+                using Test
+                prefs = Base.get_preferences(Base.PkgId(Test).uuid)
+                @test get(prefs, "choice", "default") == "caller-selected"
+                @test get(prefs, "exported", "default") == "from project"
+                """
+            )
+            previous = Base.active_project()
+            try
+                package = develop_sources(mid)
+                @test !haskey(Pkg.project().dependencies, "Test")
+                Pkg.build()
+                @test read(joinpath(leaf, "deps", "observed"), String) == "caller-selected"
+                @test read(project, String) == original
+                Pkg.test(package)
+            finally
+                Pkg.activate(previous)
+            end
+        end
+
+        @testset "develop_sources: explicitly selected manifests retain relative pins" begin
+            for absolute in (false, true)
+                root = make_sources_fixture()
+                mid = joinpath(root, "Mid")
+                locked = joinpath(root, "Locked")
+                mkpath(joinpath(locked, "src"))
+                locked_uuid = "66666666-6666-6666-6666-666666666666"
+                write(joinpath(locked, "Project.toml"), "name = \"Locked\"\nuuid = \"$locked_uuid\"\n")
+                write(joinpath(locked, "src", "Locked.jl"), "module Locked\nconst selected = true\nend\n")
+                mkpath(joinpath(root, "locks"))
+                manifest = joinpath(root, "locks", "Pinned.toml")
+                manifest_path = absolute ? manifest : relpath(manifest, mid)
+                project = joinpath(mid, absolute ? "JuliaProject.toml" : "Project.toml")
+                original = replace(
+                    read(joinpath(mid, "Project.toml"), String), "[deps]\n" =>
+                        "manifest = $(repr(manifest_path))\n\n[deps]\nLocked = \"$locked_uuid\"\n"
+                )
+                write(project, original)
+                entries = """
+                manifest_format = "2.0"
+
+                [[deps.Locked]]
+                uuid = "$locked_uuid"
+                version = "0.0.0"
+                """
+                selected = entries * "path = \"../Locked\"\n"
+                write(manifest, selected)
+                cp(locked, joinpath(mid, "Decoy"))
+                write(joinpath(mid, "Decoy", "src", "Locked.jl"), "module Locked\nconst selected = false\nend\n")
+                write(joinpath(mid, "Manifest.toml"), entries * "path = \"Decoy\"\n")
+                mkpath(joinpath(mid, "test"))
+                write(joinpath(mid, "test", "runtests.jl"), "import Locked, TestOnly\n@assert Locked.selected\n")
+                previous = Base.active_project()
+                try
+                    package = develop_sources(mid)
+                    @test read(project, String) == original
+                    Pkg.test(package; allow_reresolve = false)
+                    @test read(manifest, String) == selected
+                finally
+                    Pkg.activate(previous)
+                end
+            end
+        end
+    end
+end
+
 @testset "downgrade coverage input reaches julia-runtest" begin
     for name in ("downgrade.yml", "sublibrary-downgrade.yml")
         @testset "$name" begin

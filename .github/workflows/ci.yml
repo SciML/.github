@@ -52,6 +52,25 @@ jobs:
       - name: "Run resolver tests"
         run: python3 -m unittest discover -s test -p 'test_resolve_monorepo_tagbot.py' -v
 
+  test-group-handoff:
+    name: "Test group handoff (${{ matrix.os }})"
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: "${{ matrix.os }}"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - name: "Install PyYAML"
+        run: python -m pip install PyYAML==6.0.3
+      - name: "Check the reusable test-group step"
+        run: python -m unittest discover -s test -p test_group_env.py -v
+
   workflow-config-tests:
     name: "Workflow configuration tests"
     runs-on: ubuntu-latest

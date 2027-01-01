@@ -337,13 +337,18 @@ jobs:
           project: "${{ inputs.project }}"
 
       - name: "Set test group env (${{ inputs.group-env-name }})"
-        # Set the group under a configurable env var name so sublibraries that
-        # read e.g. ODEDIFFEQ_TEST_GROUP work the same as the default GROUP. The
-        # name must be dynamic, which the env: map can't express, so write it to
-        # $GITHUB_ENV here.
+        # Julia is already installed on every runner, including containers
+        # that only provide sh. GITHUB_ENV lets the test action read the group
+        # under the caller's chosen name.
         if: "${{ steps.prerelease-gate.outputs.run != 'false' }}"
-        shell: bash
-        run: echo "${{ inputs.group-env-name }}=${{ inputs.group }}" >> "$GITHUB_ENV"
+        shell: julia --startup-file=no {0}
+        env:
+          TEST_GROUP_NAME: "${{ inputs.group-env-name }}"
+          TEST_GROUP: "${{ inputs.group }}"
+        run: |
+          open(ENV["GITHUB_ENV"], "a") do io
+              println(io, ENV["TEST_GROUP_NAME"], "=", get(ENV, "TEST_GROUP", ""))
+          end
 
       - name: "Run tests ${{ inputs.self-hosted && '' || format('on {0}', inputs.os) }} with Julia v${{ inputs.julia-version }}"
         if: "${{ steps.prerelease-gate.outputs.run != 'false' }}"

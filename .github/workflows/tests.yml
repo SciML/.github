@@ -32,6 +32,10 @@ on:
         default: 0
         required: false
         type: number
+      linux-x86-test-compat:
+        description: "Optional TOML assignment narrowing one root test extra on 32-bit Linux Julia."
+        default: ""
+        type: string
       self-hosted:
         description: "Run the job needs on a self hosted machine"
         default: false
@@ -282,6 +286,53 @@ jobs:
           path: "${{ steps.depot-key.outputs.paths }}"
           key: "${{ steps.depot-key.outputs.key }}"
           restore-keys: "${{ steps.depot-key.outputs.restore-keys }}"
+
+      - name: "Restrict Linux x86 test compat"
+        if: >-
+          ${{ inputs.linux-x86-test-compat != '' && runner.os == 'Linux' &&
+              contains(fromJSON('["x86", "i686"]'), inputs.julia-arch || runner.arch) &&
+              steps.prerelease-gate.outputs.run != 'false' }}
+        shell: julia --startup-file=no --project=. {0}
+        env:
+          JULIA_LOAD_PATH: "@:@stdlib"
+          TEST_COMPAT: ${{ inputs.linux-x86-test-compat }}
+          TEST_PROJECT: ${{ inputs.project }}
+        run: |
+          using TOML
+
+          function restrict_test_compat(project_file, input)
+              override = TOML.parse(input)
+              length(override) == 1 || error("linux-x86-test-compat requires one TOML assignment")
+              name, requested = only(override)
+              project = TOML.parsefile(project_file)
+              extras = get(project, "extras", Dict())
+              test_target = get(get(project, "targets", Dict()), "test", String[])
+              (haskey(extras, name) && name in test_target) || error("$name must be an extra in the root test target")
+              haskey(get(project, "deps", Dict()), name) && error("$name is a direct runtime dependency")
+
+              compat = get(project, "compat", Dict())
+              original = get(compat, name, nothing)
+              clauses(range) = strip.(split(range, ','))
+              (
+                  original isa String && requested isa String && all(!isempty, clauses(requested)) &&
+                      issubset(clauses(requested), clauses(original))
+              ) ||
+                  error("linux-x86-test-compat must use existing compat clauses for $name")
+              compat[name] = requested
+              open(io -> TOML.print(io, project), project_file, "w")
+              return nothing
+          end
+
+          if abspath(PROGRAM_FILE) == @__FILE__
+              (Sys.islinux() && Sys.ARCH == :i686) || error("linux-x86-test-compat requires 32-bit x86 Linux Julia")
+              root = ENV["GITHUB_WORKSPACE"]
+              project_file = joinpath(root, "Project.toml")
+              (ENV["TEST_PROJECT"] == "." && isfile(project_file) && Base.active_project() == project_file) ||
+                  error("linux-x86-test-compat requires project: '.' with a root Project.toml")
+              any(file -> isfile(joinpath(root, "test", file)), ("Project.toml", "JuliaProject.toml")) &&
+                  error("linux-x86-test-compat requires root [targets].test without a separate test project")
+              restrict_test_compat(project_file, ENV["TEST_COMPAT"])
+          end
 
       - name: "Checkout SciML/.github for the develop-sources helper"
         if: "${{ inputs.buildpkg && inputs.project != '@.' && steps.prerelease-gate.outputs.run != 'false' }}"

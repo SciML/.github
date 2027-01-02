@@ -34,6 +34,10 @@ on:
         default: 0
         required: false
         type: number
+      linux-x86-test-compat:
+        description: "Optional TOML assignment narrowing one root test extra on 32-bit Linux Julia."
+        default: ""
+        type: string
       group-env-name:
         description: "Environment variable name the package's runtests.jl reads its group from (default GROUP)"
         default: "GROUP"
@@ -115,7 +119,8 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.detect.outputs.matrix) }}
     name: "${{ matrix.group }} (julia ${{ matrix.version }}, ${{ join(matrix.runner, ' ') }}${{ matrix.arch != '' && format(', {0}', matrix.arch) || '' }})"
-    uses: "SciML/.github/.github/workflows/tests.yml@v1"
+    # Keep forwarded inputs and their declarations on the same revision.
+    uses: ./.github/workflows/tests.yml
     with:
       project: "."
       group: "${{ matrix.group }}"
@@ -126,6 +131,7 @@ jobs:
       timeout-minutes: ${{ matrix.timeout }}
       num-threads: "${{ matrix.num_threads }}"
       linux-x86-pocl-workers: ${{ inputs.linux-x86-pocl-workers }}
+      linux-x86-test-compat: ${{ inputs.linux-x86-test-compat }}
       continue-on-error: ${{ matrix.continue_on_error }}
       check-bounds: "${{ inputs.check-bounds }}"
       allow-reresolve: ${{ inputs.allow-reresolve }}

@@ -646,6 +646,68 @@ end
     end
 end
 
+@testset "Linux x86 test compat" begin
+    workflows = joinpath(@__DIR__, "..", ".github", "workflows")
+    tests = read(joinpath(workflows, "tests.yml"), String)
+    grouped = read(joinpath(workflows, "grouped-tests.yml"), String)
+    input = r"(?m)^      linux-x86-test-compat:\n        description: [^\n]*\n        default: \"\"$"
+    @test occursin(input, tests)
+    @test occursin(input, grouped)
+    @test occursin("uses: ./.github/workflows/tests.yml", grouped)
+    @test occursin("linux-x86-test-compat: \${{ inputs.linux-x86-test-compat }}", grouped)
+
+    step = match(r"(?ms)^      - name: \"Restrict Linux x86 test compat\"\n(.*?)^      - ", tests)
+    @test step !== nothing
+    if step !== nothing
+        sources = findfirst("      - name: \"Develop in-repo", tests)
+        @test sources !== nothing && step.offset < first(sources)
+        @test occursin("inputs.linux-x86-test-compat != '' && runner.os == 'Linux'", step.match)
+        @test occursin("""contains(fromJSON('["x86", "i686"]'), inputs.julia-arch || runner.arch)""", step.match)
+        script = last(split(step.captures[1], "        run: |\n"; limit = 2))
+        workflow_step = Module(:LinuxX86TestCompat)
+        Base.include_string(workflow_step, script, "test-compat-step.jl")
+        original = """
+        [deps]
+        RuntimeDep = "00000000-0000-0000-0000-000000000001"
+        [weakdeps]
+        TestDep = "00000000-0000-0000-0000-000000000002"
+        [extras]
+        RuntimeDep = "00000000-0000-0000-0000-000000000001"
+        TestDep = "00000000-0000-0000-0000-000000000002"
+        OtherExtra = "00000000-0000-0000-0000-000000000003"
+        [targets]
+        test = ["RuntimeDep", "TestDep"]
+        [compat]
+        RuntimeDep = "1"
+        TestDep = "0.2, 0.3, 0.4, 0.5"
+        OtherExtra = "0.4"
+        [sources]
+        RuntimeDep = {path = "lib/RuntimeDep"}
+        TestDep = {url = "https://example.com/TestDep.jl", rev = "stable"}
+        """
+        mktempdir() do dir
+            project = joinpath(dir, "Project.toml")
+            function restrict(compat)
+                write(project, original)
+                return Base.invokelatest(workflow_step.restrict_test_compat, project, compat)
+            end
+            restrict("TestDep = \"0.2, 0.3, 0.4\"")
+            expected = TOML.parse(original)
+            expected["compat"]["TestDep"] = "0.2, 0.3, 0.4"
+            @test TOML.parsefile(project) == expected
+
+            for (compat, message) in (
+                    ("TestDep = \"0.4, 1\"", "existing compat clauses"),
+                    ("RuntimeDep = \"1\"", "direct runtime dependency"),
+                    ("OtherExtra = \"0.4\"", "root test target"),
+                )
+                @test_throws message restrict(compat)
+                @test read(project, String) == original
+            end
+        end
+    end
+end
+
 # develop_sources.jl: the [sources] develop helper used by tests.yml on Julia
 # <1.11. The pure path-collection (collect_source_paths) is tested here without
 # mutating any environment.
